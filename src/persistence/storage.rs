@@ -267,7 +267,10 @@ fn delete_session_if_empty_unlocked(
     let Some(session) = load_session_for_deletion(target)? else {
         return Ok(false);
     };
-    if session.has_comments() || session.has_reviewed_state() {
+    if session.has_comments()
+        || session.has_reviewed_state()
+        || session.gitcode_pending_operation.is_some()
+    {
         return Ok(false);
     }
     let mut manifest = manifest_for_update(reviews_dir)?;
@@ -396,7 +399,16 @@ fn clear_active_session_for_pid_and_path_unlocked(
 /// reviews-dir lock. If the file is already gone, prune its entries so it
 /// stops appearing in listings.
 fn delete_session_unlocked(target: &SessionDeletionTarget, reviews_dir: &Path) -> Result<bool> {
-    let present = load_session_for_deletion(target)?.is_some();
+    let session = load_session_for_deletion(target)?;
+    if session
+        .as_ref()
+        .is_some_and(|session| session.gitcode_pending_operation.is_some())
+    {
+        return Err(TuicrError::InvalidInput(
+            "Resolve the pending GitCode submission before deleting its review session".into(),
+        ));
+    }
+    let present = session.is_some();
     let mut manifest = manifest_for_update(reviews_dir)?;
     remove_sessions_unlocked(
         reviews_dir,
@@ -593,11 +605,10 @@ pub(crate) fn remove_review_session_in_dir(
         let mut manifest = manifest_for_update(reviews_dir)?;
         let registered = manifest_entry_for_deletion_target(&manifest, reviews_dir, &target);
         let session = load_session_for_deletion(&target)?;
-        if if_empty
-            && session
-                .as_ref()
-                .is_some_and(|session| session.has_comments() || session.has_reviewed_state())
-        {
+        if session.as_ref().is_some_and(|session| {
+            session.gitcode_pending_operation.is_some()
+                || (if_empty && (session.has_comments() || session.has_reviewed_state()))
+        }) {
             return Ok(RemoveSessionOutcome::NotEmpty);
         }
 
@@ -680,11 +691,11 @@ pub(crate) fn prune_review_sessions_in_dir(
             }
 
             let session = load_session_for_deletion(&target)?;
-            if matches!(criterion, PruneCriterion::Empty)
-                && session
-                    .as_ref()
-                    .is_some_and(|session| session.has_comments() || session.has_reviewed_state())
-            {
+            if session.as_ref().is_some_and(|session| {
+                session.gitcode_pending_operation.is_some()
+                    || (matches!(criterion, PruneCriterion::Empty)
+                        && (session.has_comments() || session.has_reviewed_state()))
+            }) {
                 continue;
             }
             candidates.push((
@@ -874,7 +885,7 @@ impl ActiveSessionEntry {
 }
 
 #[cfg(unix)]
-fn process_is_running(pid: u32) -> bool {
+pub(crate) fn process_is_running(pid: u32) -> bool {
     unsafe extern "C" {
         fn kill(pid: i32, sig: i32) -> i32;
     }
@@ -891,7 +902,7 @@ fn process_is_running(pid: u32) -> bool {
 }
 
 #[cfg(windows)]
-fn process_is_running(pid: u32) -> bool {
+pub(crate) fn process_is_running(pid: u32) -> bool {
     use std::ffi::c_void;
 
     const PROCESS_QUERY_LIMITED_INFORMATION: u32 = 0x1000;
@@ -921,7 +932,7 @@ fn process_is_running(pid: u32) -> bool {
 }
 
 #[cfg(not(any(unix, windows)))]
-fn process_is_running(_pid: u32) -> bool {
+pub(crate) fn process_is_running(_pid: u32) -> bool {
     true
 }
 
@@ -1766,6 +1777,49 @@ pub fn load_pr_session(key: &PrSessionKey) -> Result<Option<(PathBuf, ReviewSess
         upsert_session_manifest(&session, &reviews_dir, &target)?;
         Ok(Some((full_path, session)))
     })
+}
+
+/// A pending GitCode POST belongs to its original revision even after the
+/// manifest's latest-head entry advances to a different file.
+pub(crate) fn find_pending_gitcode_session(
+    key: &PrSessionKey,
+) -> Result<Option<(PathBuf, ReviewSession)>> {
+    let dir = get_reviews_dir()?;
+    maybe_migrate(&dir)?;
+    let mut pending = None;
+    for entry in fs::read_dir(dir.join(SESSIONS_DIRNAME))? {
+        let entry = entry?;
+        let path = entry.path();
+        if path.extension().and_then(|extension| extension.to_str()) != Some("json")
+            || !entry.file_type()?.is_file()
+        {
+            continue;
+        }
+        let session = match load_session(&path) {
+            Ok(session) => session,
+            Err(TuicrError::Io(error)) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            // A corrupt unrelated file can coexist with a valid PR session.
+            Err(TuicrError::CorruptedSession(_) | TuicrError::Serialization(_)) => continue,
+            Err(error) => return Err(error),
+        };
+        let Some(operation) = &session.gitcode_pending_operation else {
+            continue;
+        };
+        if !same_pr_identity(key, &operation.target)
+            || !same_full_key(session.pr_session_key.as_ref(), &operation.target)
+        {
+            continue;
+        }
+        if pending
+            .as_ref()
+            .is_none_or(|(old_path, old_session): &(PathBuf, ReviewSession)| {
+                (session.updated_at, &path) < (old_session.updated_at, old_path)
+            })
+        {
+            pending = Some((path, session));
+        }
+    }
+    Ok(pending)
 }
 
 /// Look up the persisted session this PR was last reviewed at when that was

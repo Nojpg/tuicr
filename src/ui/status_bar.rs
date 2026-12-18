@@ -291,6 +291,17 @@ fn header_source_chunk(app: &App) -> Option<String> {
 /// The status-bar hint line for a keymap context.
 pub(crate) fn key_hints(app: &App, context: KeyContext) -> String {
     use crate::input::Action as A;
+    if matches!(context, KeyContext::Normal | KeyContext::Diff)
+        && app
+            .forge_kind()
+            .is_some_and(crate::forge::traits::ForgeKind::supports_thread_updates)
+        && app.cursor_on_remote_thread()
+    {
+        return format!(
+            ":reply · :resolve{}",
+            hint_line(app, context, &[(&[A::ToggleHelp], "help")])
+        );
+    }
     let down_up = [A::CursorDown(1), A::CursorUp(1)];
     let items: &[(&[A], &str)] = match context {
         KeyContext::FileTree => &[

@@ -626,6 +626,38 @@ pub fn format_comment_lines(
 
 pub fn render_confirm_dialog(frame: &mut Frame, app: &App, message: &str) {
     let theme = &app.theme;
+    if app.pending_confirm == Some(crate::app::ConfirmAction::GitCodeThread)
+        && let Some(thread) = &app.gitcode_thread
+    {
+        let prompt = if thread.reply.is_some() {
+            " Reply to GitCode thread? "
+        } else {
+            " Resolve GitCode thread? "
+        };
+        let area = centered_rect(75, 55, frame.area());
+        let block = Block::default()
+            .title(prompt)
+            .title_bottom(" [Y]es   [N]o ")
+            .borders(Borders::ALL)
+            .style(styles::popup_style(theme))
+            .border_style(styles::border_style(theme, true));
+        let inner = block.inner(area);
+        frame.render_widget(Clear, area);
+        frame.render_widget(block, area);
+        let mut lines = vec![Line::styled(
+            thread.subject.as_str(),
+            styles::dim_style(theme),
+        )];
+        if let Some(body) = &thread.reply {
+            lines.push(Line::from(""));
+            lines.extend(body.lines().map(Line::from));
+        }
+        frame.render_widget(
+            Paragraph::new(lines).wrap(ratatui::widgets::Wrap { trim: false }),
+            inner,
+        );
+        return;
+    }
     let area = centered_rect(50, 20, frame.area());
 
     frame.render_widget(Clear, area);

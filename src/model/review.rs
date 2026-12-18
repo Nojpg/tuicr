@@ -8,6 +8,80 @@ use super::diff_types::{DiffFile, FileStatus};
 use crate::forge::remote_comments::PrCommentsVisibility;
 use crate::forge::traits::PrSessionKey;
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GitCodeRevision {
+    pub base_sha: String,
+    pub start_sha: String,
+    pub head_sha: String,
+}
+
+impl GitCodeRevision {
+    pub fn from_details(pr: &crate::forge::traits::PullRequestDetails) -> Option<Self> {
+        let start_sha = pr.diff_start_sha.as_ref()?;
+        if [
+            pr.base_sha.as_str(),
+            start_sha.as_str(),
+            pr.head_sha.as_str(),
+        ]
+        .into_iter()
+        .any(str::is_empty)
+        {
+            return None;
+        }
+        Some(Self {
+            base_sha: pr.base_sha.clone(),
+            start_sha: start_sha.clone(),
+            head_sha: pr.head_sha.clone(),
+        })
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GitCodeDraftRevision {
+    pub revision: GitCodeRevision,
+    pub subset: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum GitCodeCommentOperation {
+    Approval,
+    Summary,
+    Inline {
+        path: String,
+        line: u32,
+        /// Old-side coordinate for a context line.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        old_line: Option<u32>,
+    },
+}
+
+impl std::fmt::Display for GitCodeCommentOperation {
+    fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Approval => out.write_str("approval"),
+            Self::Summary => out.write_str("review body"),
+            Self::Inline { path, line, .. } => write!(out, "{path}:{line}"),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GitCodePendingOperation {
+    pub id: String,
+    pub target: PrSessionKey,
+    pub revision: GitCodeRevision,
+    pub operation: GitCodeCommentOperation,
+    pub local_ids: Vec<String>,
+    pub payload_sha256: String,
+    pub viewer: String,
+    /// Bind an uncertain approval to the same account across process restarts.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub viewer_id: Option<String>,
+    pub remote_id: Option<String>,
+    pub owner_pid: Option<u32>,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ClearScope {
     CommentsOnly,
@@ -295,6 +369,10 @@ pub struct ReviewSession {
     /// `None` so existing local session JSON deserializes unchanged.
     #[serde(default)]
     pub pr_session_key: Option<PrSessionKey>,
+    /// A GitCode POST reserved locally before the network call. Kept in
+    /// the originating head's session until confirmed or explicitly resolved.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gitcode_pending_operation: Option<GitCodePendingOperation>,
     /// Per-session visibility setting for existing remote forge comments.
     /// Only meaningful in PR mode. Defaults to `Unresolved` so a fresh PR
     /// session — or a session saved before this field existed — shows
@@ -346,6 +424,7 @@ impl ReviewSession {
             diff_source,
             commit_range: None,
             pr_session_key: None,
+            gitcode_pending_operation: None,
             remote_comments_visibility: PrCommentsVisibility::default(),
             commit_selection_range: None,
             revision_spec: None,
@@ -429,6 +508,23 @@ impl ReviewSession {
     }
 
     pub(crate) fn remove_comment(&mut self, location: &CommentLocation) -> bool {
+        let target = match location {
+            CommentLocation::Review { index } => self.review_comments.get(*index),
+            CommentLocation::File { path, index } => self
+                .files
+                .get(path)
+                .and_then(|file| file.file_comments.get(*index)),
+            CommentLocation::Line {
+                path, line, index, ..
+            } => self
+                .files
+                .get(path)
+                .and_then(|file| file.line_comments.get(line))
+                .and_then(|comments| comments.get(*index)),
+        };
+        if target.is_some_and(|comment| self.gitcode_comment_pending(&comment.id)) {
+            return false;
+        }
         match location {
             CommentLocation::Review { index } => {
                 if self
@@ -509,6 +605,12 @@ impl ReviewSession {
         !self.review_comments.is_empty() || self.files.values().any(|f| f.comment_count() > 0)
     }
 
+    pub(crate) fn gitcode_comment_pending(&self, id: &str) -> bool {
+        self.gitcode_pending_operation
+            .as_ref()
+            .is_some_and(|pending| pending.local_ids.iter().any(|local_id| local_id == id))
+    }
+
     pub fn comment_count(&self) -> usize {
         self.review_comments.len()
             + self
@@ -521,13 +623,20 @@ impl ReviewSession {
     pub fn clear_comments(&mut self, scope: ClearScope) -> (usize, usize) {
         let mut cleared = self.review_comments.len();
         let mut unreviewed = 0;
-        self.review_comments.retain(Comment::is_locked);
+        let keep = |comment: &Comment| {
+            comment.is_locked()
+                || self
+                    .gitcode_pending_operation
+                    .as_ref()
+                    .is_some_and(|pending| pending.local_ids.contains(&comment.id))
+        };
+        self.review_comments.retain(keep);
         cleared -= self.review_comments.len();
         for file in self.files.values_mut() {
             let comments_before = file.comment_count();
-            file.file_comments.retain(Comment::is_locked);
+            file.file_comments.retain(keep);
             file.line_comments.retain(|_, comments| {
-                comments.retain(Comment::is_locked);
+                comments.retain(keep);
                 !comments.is_empty()
             });
             cleared += comments_before - file.comment_count();

@@ -1428,7 +1428,7 @@ pub(super) fn append_review_comments_section<'a>(
     }
 
     let input_lines = |is_editing: bool| {
-        comment_panel::format_comment_input_lines(
+        let (mut rows, cursor) = comment_panel::format_comment_input_lines(
             &app.theme,
             comment_type_presentation(app, &app.comment_type),
             &app.comment_buffer,
@@ -1440,7 +1440,16 @@ pub(super) fn append_review_comments_section<'a>(
                 .as_ref()
                 .map(|(t, w)| (t.as_str(), *w)),
             app.supports_keyboard_enhancement,
-        )
+        );
+        if let Some(thread) = &app.gitcode_thread
+            && let Some(header) = rows.first_mut()
+        {
+            *header = Line::from(format!(
+                "    ╭── GitCode reply · Ctrl-s preview · {}",
+                thread.subject
+            ));
+        }
+        (rows, cursor)
     };
 
     for comment in &app.session.review_comments {

@@ -3,7 +3,7 @@
 **A code review TUI with vim keybindings: review any diff like a GitHub pull request, right from your terminal.**
 
 Your own changes, a teammate's PR, or your coding agent's work: comment on lines, ranges and files,
-then post the review to GitHub, GitLab, Gitea/Forgejo, Bitbucket, Azure DevOps or Gerrit, or copy it to the
+then post the review to GitHub, GitLab, GitCode, Gitea/Forgejo, Bitbucket, Azure DevOps or Gerrit, or copy it to the
 clipboard for your agent.
 
 [![Crates.io](https://img.shields.io/crates/v/tuicr)](https://crates.io/crates/tuicr)
@@ -23,7 +23,7 @@ clipboard for your agent.
 - **PR-style comments.** Comment on a line, a range, a file or the whole review, and suggest code changes.
 - **Review tracking.** Mark files or hunks reviewed. The marks persist across sessions.
 - **git, jj and Mercurial.** Uncommitted changes, commit ranges, or a forge PR/MR.
-- **Two ways out.** Copy numbered, agent-ready markdown, or push a real inline review to six forges.
+- **Two ways out.** Copy numbered, agent-ready markdown, or push a real inline review to seven forges.
 
 ## Install
 
@@ -109,14 +109,15 @@ comments, and `comment_types` adds `**[ISSUE]**`-style tags ([docs/CONFIG.md](do
 ## Reviewing pull requests
 
 `tuicr pr` reviews the PR for the current branch, and `tuicr pr <number|owner/repo#N|URL>` any
-other one (`tuicr mr` is an alias). `:submit` opens a picker with Comment, Approve, Request changes
-and Draft. Inline comments land on their lines; review-level comments become the review summary.
+other one (`tuicr mr` is an alias). `:submit` offers the events supported by the selected forge.
+Inline comments land on their lines. Review-level comments become the review summary.
 `<leader>o` opens the PR in your browser and `<leader>y` copies its URL.
 
 | Forge | Tool / auth | Submit notes | Guide |
 |---|---|---|---|
 | GitHub | [`gh`](https://cli.github.com/) (`gh auth login`) | Draft leaves a pending review | [docs/GITHUB.md](docs/GITHUB.md) |
 | GitLab | [`glab`](https://gitlab.com/gitlab-org/cli) | Draft posts draft notes; Request changes needs you as an assigned reviewer | [docs/GITLAB.md](docs/GITLAB.md) |
+| GitCode | [`gc`](https://gitcode.com/atomgit-cli/cli) (`gc auth login`) | Publish comments, reply with `:reply`, resolve inline threads with `:resolve` and approve with `:submit approve` | [docs/GITCODE.md](docs/GITCODE.md) |
 | Gitea / Forgejo (incl. Codeberg) | [`tea`](https://gitea.com/gitea/tea) (`tea logins add`) | Draft leaves a pending review; ranges collapse to their last line | [docs/GITEA.md](docs/GITEA.md) |
 | Bitbucket Cloud | `bkt` | Draft posts pending comments; Data Center unsupported | [docs/BITBUCKET.md](docs/BITBUCKET.md) |
 | Azure DevOps | `AZURE_DEVOPS_EXT_PAT`, or `az login` | Approve / Request changes cast a vote; no drafts, so Draft posts like Comment; needs a local clone | [docs/AZURE.md](docs/AZURE.md) |
@@ -171,7 +172,7 @@ All options, keybindings, the theme list, local themes, Home Manager settings an
 | Write comments in the TUI | ✅ | ✅ | ✅ | ❌ | ❌ |
 | Vim keybindings | ✅ | ❌ | partial¹ | ❌ | ❌ |
 | Push inline review to GitHub | ✅ | ❌ | ❌ | partial² | ❌ |
-| Push inline review to GitLab, Gitea/Forgejo, Bitbucket, Azure DevOps, Gerrit | ✅ | ❌ | ❌ | ❌ | ❌ |
+| Push inline review to GitLab, GitCode, Gitea/Forgejo, Bitbucket, Azure DevOps, Gerrit | ✅ | ❌ | ❌ | ❌ | ❌ |
 | Agent-ready markdown export | ✅ | via CLI skill | ❌ | ❌ | ❌ |
 | git | ✅ | ✅ | ✅ | ❌ | ✅ |
 | jj | ✅ | ✅ | ✅ | ❌ | ❌ |
@@ -193,7 +194,7 @@ comments.
 | [docs/CONFIG.md](docs/CONFIG.md) | `config.toml` options, themes, comment types, export format, `.tuicrignore` |
 | [docs/REVIEW_CLI.md](docs/REVIEW_CLI.md) | `tuicr review` for scripts and agents |
 | [docs/LIBRARY.md](docs/LIBRARY.md) | The Rust library API (`ReviewStore`) |
-| [docs/GITHUB.md](docs/GITHUB.md), [docs/GITLAB.md](docs/GITLAB.md), [docs/GITEA.md](docs/GITEA.md) | Forge setup, submit behaviour, limitations |
+| [docs/GITHUB.md](docs/GITHUB.md), [docs/GITLAB.md](docs/GITLAB.md), [docs/GITEA.md](docs/GITEA.md), [docs/GITCODE.md](docs/GITCODE.md) | Forge setup, submit behaviour, limitations |
 | [docs/BITBUCKET.md](docs/BITBUCKET.md), [docs/AZURE.md](docs/AZURE.md), [docs/GERRIT.md](docs/GERRIT.md) | Forge setup, submit behaviour, limitations |
 | [skills/tuicr/SKILL.md](skills/tuicr/SKILL.md) | The agent skill and its split-pane wrappers |
 

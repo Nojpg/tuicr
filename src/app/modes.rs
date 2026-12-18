@@ -411,6 +411,7 @@ impl App {
         self.input_mode = self
             .pending_confirm
             .map_or(InputMode::Normal, ConfirmAction::return_mode);
+        self.gitcode_thread = None;
         self.pending_confirm = None;
         self.pending_draft_delete = None;
         self.pending_draft_state = None;

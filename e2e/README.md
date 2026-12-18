@@ -1,7 +1,7 @@
 # tuicr end-to-end tests
 
 These scenarios drive the **real tuicr binary** inside a private tmux server and assert on what is on the
-screen, on files tuicr writes, and on the calls it makes to **fake** forge CLIs (`gh`, `glab`, `tea`, `bkt`)
+screen, on files tuicr writes, and on the calls it makes to **fake** forge CLIs (`gh`, `glab`, `tea`, `bkt`, `gc`)
 and a fake Gerrit REST server. No real forge, network or credentials are involved. They cover what unit tests
 cannot see: long-lived UI state, mouse/paste/resize handling, terminal rendering, CLI wiring, persisted sessions
 and the submit → refetch lifecycle.
@@ -65,11 +65,11 @@ e2e/
                         open/xdg-open), minimal_path
     forge.py            pr_open/forge_open, pr_comment, gerrit_open (REST server), pr_editor_snapshot
     ttyrelay.py         a pty between the pane and tuicr that logs how each synchronized frame arrives (argv, frames)
-  fakeforge/          ONE fake-forge core (core.py) + thin adapters gh.py glab.py tea.py bkt.py, gerrit.py (REST server);
+  fakeforge/          ONE fake-forge core (core.py) + thin adapters gh.py glab.py tea.py bkt.py gc.py, gerrit.py (REST server);
                       main.py is the shared entry point the bin/ wrappers exec
-  bin/                gh glab tea bkt: wrappers that exec fakeforge/main.py <tool>; the harness puts copies that run it
+  bin/                gh glab tea bkt gc: wrappers that exec fakeforge/main.py <tool>; the harness puts copies that run it
                       in-process (one process launch per call) first on the child's PATH
-  data/               fixture data per forge (github/, gitlab/, gitea/, bitbucket/, gerrit/), variant overlays
+  data/               fixture data per forge (github/, gitlab/, gitcode/, gitea/, bitbucket/, gerrit/), variant overlays
   scenarios/<area>/<behaviour>.py
   selftest/           run.py: tests of the runner and the library (false-green paths, timeout kill, skip, zero selection);
                       scenarios/, scenarios-hung/ and scenarios-settle/ are the scenarios it runs
@@ -77,7 +77,7 @@ e2e/
 
 Areas: `local` (git/hg/commit selection), `tree`, `diff`, `comments`, `review` (marks, persistence), `theme`,
 `input` (prompts, mouse, paste, selection), `help`, `ui`, `export`, `syntax`, `cli`, `pr` (GitHub PR flows), and one
-per other forge: `gitlab`, `gitea`, `bitbucket`, `gerrit`, `azure`.
+per other forge: `gitlab`, `gitcode`, `gitea`, `bitbucket`, `gerrit`, `azure`.
 
 ## Writing a scenario
 
@@ -121,7 +121,7 @@ the TUIs stop; never install signal or atexit handlers), `s.allow_unexpected_for
 `s.cols` / `s.rows` (size of the next pane).
 
 Fixtures: `s.diff()` / `s.open(*args)` (git fixture, tuicr started), `s.pr_open(variant)` / `s.forge_open(url, variant)`
-(PR #1 through the fake `gh`/`glab`/`tea`/`bkt`, picked by the origin URL; `env=` for the fake), `e2e.pr_comment(tui, text)`,
+(PR #1 through the fake `gh`/`glab`/`tea`/`bkt`/`gc`, picked by the origin URL; `env=` for the fake), `e2e.pr_comment(tui, text)`,
 `s.gerrit_open("root"|"threads", host=, project=, target=)` / `s.gerrit_stop()`, `e2e.forge.pr_editor_snapshot(s)`,
 `s.fake_clipboard()` (create it before starting; `.text()` waits for what was copied, `.copied` says whether anything was),
 `s.fake_opener()` (a recording `open`/`xdg-open`; create it before starting; `.urls(n)` waits for n opened URLs),
@@ -192,7 +192,7 @@ write), fixture lookup with variant overlays
 (`E2E_VARIANT`, or `E2E_VARIANT_FILE` to change what the forge serves mid-run), per-run state files, and the
 exit conventions (97 = unexpected call). An adapter (`gh.py`, ...) only maps that forge's REST/GraphQL routes to
 fixture files under `data/<forge>/`. To teach a fake a new route add the fixture file and one `if` in the adapter.
-Which fake answers is decided by the repository's origin URL (`s.forge_open(url)`).
+The repository's origin URL (`s.forge_open(url)`) or explicit PR target selects the fake.
 
 ## Debugging a failure
 

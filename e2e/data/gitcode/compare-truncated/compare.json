@@ -1,0 +1,58 @@
+{
+  "base_commit": {
+    "sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+  },
+  "merge_base_commit": {
+    "sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+  },
+  "head_commit": {
+    "sha": "2222222222222222222222222222222222222222"
+  },
+  "commits": [
+    {
+      "sha": "2222222222222222222222222222222222222222",
+      "commit": {
+        "message": "Add farewell\n\nSynthetic second commit.",
+        "author": {
+          "name": "Alice",
+          "email": "alice@example.test",
+          "date": "2026-01-02T03:04:05Z"
+        },
+        "committer": {
+          "name": "Alice",
+          "email": "alice@example.test",
+          "date": "2026-01-02T03:04:05Z"
+        }
+      },
+      "author": {
+        "id": 42,
+        "login": "alice",
+        "name": "Alice"
+      },
+      "parents": [
+        {
+          "sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        }
+      ]
+    }
+  ],
+  "total_commits": 1,
+  "files": [
+    {
+      "filename": "src/greet.rs",
+      "status": "modified",
+      "additions": 2,
+      "deletions": 1,
+      "patch": "@@ -5,3 +5,4 @@\n pub fn greet() {\n-\tprintln!(\"GitCode greeting before second commit\");\n+\tprintln!(\"GitCode added greeting\");\n+\tprintln!(\"GitCode added farewell\");\n }\n"
+    },
+    {
+      "filename": "src/subset-only.rs",
+      "status": "removed",
+      "additions": 0,
+      "deletions": 1,
+      "patch": "@@ -1 +0,0 @@\n-// GitCode subset-only deleted line\n"
+    }
+  ],
+  "truncated": true,
+  "files_truncated": true
+}

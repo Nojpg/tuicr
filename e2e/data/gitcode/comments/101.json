@@ -1,0 +1,45 @@
+{
+  "id": 101,
+  "note_id": 101,
+  "body": "GitCode current thread",
+  "author": {
+    "id": 42,
+    "login": "alice",
+    "name": "Alice"
+  },
+  "user": {
+    "id": 42,
+    "login": "alice",
+    "name": "Alice"
+  },
+  "discussion_id": "active-discussion",
+  "resolved": false,
+  "position": {
+    "position_type": "text",
+    "old_path": "src/greet.rs",
+    "new_path": "src/greet.rs",
+    "new_line": "6",
+    "base_sha": "1111111111111111111111111111111111111111",
+    "start_sha": "9999999999999999999999999999999999999999",
+    "head_sha": "2222222222222222222222222222222222222222"
+  },
+  "reply": [
+    {
+      "id": 102,
+      "note_id": 102,
+      "body": "GitCode reply to current thread",
+      "author": {
+        "id": 42,
+        "login": "alice",
+        "name": "Alice"
+      },
+      "user": {
+        "id": 42,
+        "login": "alice",
+        "name": "Alice"
+      }
+    }
+  ],
+  "is_outdated": false,
+  "comment_type": "diff_comment"
+}

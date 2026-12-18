@@ -216,6 +216,7 @@ fn deliver_matching_pr_threads_event(
         repository: pr_key.repository,
         pr_number: pr_key.number,
         head_sha: pr_key.head_sha,
+        confirmed_gitcode_ids: HashSet::new(),
         threads,
         summaries,
     })
@@ -2838,4 +2839,212 @@ fn should_drop_a_draft_state_failure_for_a_pr_that_is_no_longer_open() {
     app.poll_pr_draft_state_events();
     assert!(app.pr_draft_state_rx.is_none());
     assert!(app.message.is_none());
+}
+
+fn gitcode_thread_app() -> App {
+    let mut app = app_with_remote_draft(false, 1);
+    let mut details = pr_details(false);
+    details.repository = ForgeRepository::gitcode("gitcode.com", "octo", "demo");
+    details.diff_start_sha = Some("target".into());
+    let DiffSource::PullRequest(pr) = &mut app.diff_source else {
+        unreachable!()
+    };
+    pr.key = PrSessionKey::from_details(&details);
+    app.pr_info = Some(PullRequestInfo::from_details(details));
+    app.focused_panel = FocusedPanel::Diff;
+    app
+}
+
+#[test]
+fn gitcode_retires_confirmed_copies_only_if_the_refresh_covers_them() {
+    use crate::persistence::storage;
+
+    let _reviews = TestReviewsDir::new();
+    let mut app = gitcode_thread_app();
+    let DiffSource::PullRequest(pr) = &app.diff_source else {
+        unreachable!()
+    };
+    app.session.pr_session_key = Some(pr.key.clone());
+    app.reset_persisted_session_tracking().unwrap();
+    let saved = |remote_id: Option<&str>| {
+        let mut comment = Comment::new("note".into(), CommentType::from_id("note"), None);
+        comment.lifecycle_state = CommentLifecycleState::Submitted;
+        comment.remote_comment_id = remote_id.map(str::to_owned);
+        comment
+    };
+    app.session.review_comments = vec![
+        saved(Some("confirmed-before-fetch")),
+        saved(Some("confirmed-during-fetch")),
+        saved(None),
+        Comment::new("local draft".into(), CommentType::from_id("note"), None),
+    ];
+
+    app.save_current_session_merging_external().unwrap();
+    let path = app
+        .save_gitcode_thread_refresh(HashSet::from(["confirmed-before-fetch".into()]))
+        .unwrap();
+    let remaining = &app.session.review_comments;
+    assert_eq!(remaining.len(), 3);
+    assert_eq!(
+        remaining[0].remote_comment_id.as_deref(),
+        Some("confirmed-during-fetch")
+    );
+    assert!(remaining[1].is_locked());
+    assert!(!remaining[2].is_locked());
+    assert_eq!(
+        storage::load_session(&path).unwrap().review_comments,
+        *remaining
+    );
+}
+
+#[test]
+fn gitcode_reply_editor_is_separate_from_local_review_drafts() {
+    let mut app = gitcode_thread_app();
+    app.begin_gitcode_thread(Some(""));
+    assert_eq!(app.input_mode, InputMode::Comment);
+    app.comment_buffer = "first\nsecond".into();
+    app.save_comment();
+    assert_eq!(app.pending_confirm, Some(ConfirmAction::GitCodeThread));
+    let thread = app.gitcode_thread.as_ref().unwrap();
+    assert_eq!(thread.reply.as_deref(), Some("first\nsecond"));
+    assert!(thread.subject.contains("why?"));
+    app.exit_confirm_mode();
+    assert!(app.gitcode_thread.is_none());
+    assert!(app.session.review_comments.is_empty());
+    assert!(!app.should_quit);
+    app.begin_gitcode_thread(Some(""));
+    app.exit_comment_mode();
+    assert!(app.gitcode_thread.is_none());
+}
+
+#[test]
+fn gitcode_thread_confirmation_rejects_replaced_target_and_resolved_thread() {
+    let mut app = gitcode_thread_app();
+    app.begin_gitcode_thread(None);
+    assert_eq!(app.pending_confirm, Some(ConfirmAction::GitCodeThread));
+    app.forge_review_threads[0].id = "other".into();
+    app.confirm_gitcode_thread();
+    assert!(app.gitcode_thread_write.is_none());
+    app.exit_confirm_mode();
+    app.forge_review_threads[0].is_resolved = true;
+    app.begin_gitcode_thread(None);
+    assert!(app.pending_confirm.is_none());
+    app.begin_gitcode_thread(Some("follow-up"));
+    assert_eq!(app.pending_confirm, Some(ConfirmAction::GitCodeThread));
+    app.pr_info.as_mut().unwrap().details.diff_start_sha = Some("changed".into());
+    app.confirm_gitcode_thread();
+    assert!(app.gitcode_thread_write.is_none());
+}
+
+#[test]
+fn gitcode_late_confirmation_only_locks_the_originating_draft_after_pr_switch() {
+    use crate::forge::gitcode::GitCodeSubmitProgress;
+    use crate::model::review::{GitCodeCommentOperation, GitCodePendingOperation, GitCodeRevision};
+    use crate::persistence::storage;
+
+    let _reviews = TestReviewsDir::new();
+    let mut app = gitcode_thread_app();
+    let mut details = app.pr_info.as_ref().unwrap().details.clone();
+    details.number += 1;
+    let key = PrSessionKey::from_details(&details);
+    let mut session = app.session.clone();
+    session.pr_session_key = Some(key.clone());
+    let comment = Comment::new("identical text".into(), CommentType::None, None);
+    // Even the same carried-over local ID must not be locked in the open PR.
+    app.session.review_comments.push(comment.clone());
+    session.gitcode_pending_operation = Some(GitCodePendingOperation {
+        id: "attempt-1".into(),
+        target: key.clone(),
+        revision: GitCodeRevision::from_details(&details).unwrap(),
+        operation: GitCodeCommentOperation::Summary,
+        local_ids: vec![comment.id.clone()],
+        payload_sha256: "digest".into(),
+        viewer: "reviewer".into(),
+        viewer_id: None,
+        remote_id: None,
+        owner_pid: None,
+    });
+    session.review_comments.push(comment);
+    let origin = GitCodeSubmitOrigin {
+        path: storage::save_session(&session).unwrap(),
+        session,
+        expected: HashMap::new(),
+    };
+    for progress in [
+        GitCodeSubmitProgress::Acknowledge {
+            operation_id: "attempt-1".into(),
+            note_id: "note-22".into(),
+        },
+        GitCodeSubmitProgress::Confirm {
+            operation_id: "attempt-1".into(),
+        },
+    ] {
+        app.persist_gitcode_submit_progress(&origin, progress)
+            .unwrap();
+    }
+    let (_, saved) = storage::load_pr_session(&key).unwrap().unwrap();
+    assert!(saved.gitcode_pending_operation.is_none());
+    assert_eq!(
+        saved.review_comments[0].remote_comment_id.as_deref(),
+        Some("note-22")
+    );
+    assert!(saved.review_comments[0].is_locked());
+    assert!(!app.session.review_comments[0].is_locked());
+}
+
+#[test]
+fn gitcode_offers_comments_and_approval_by_default_and_confirms_votes() {
+    let _reviews = TestReviewsDir::new();
+    let mut app = gitcode_thread_app();
+    app.start_submit_action_picker();
+    assert_eq!(
+        app.submit_picker_events(),
+        &[
+            ("Comment", SubmitEvent::Comment),
+            ("Approve", SubmitEvent::Approve),
+        ]
+    );
+    app.submit_picker_cursor_down();
+    app.submit_picker_confirm();
+    assert_eq!(app.input_mode, InputMode::SubmitConfirm);
+    assert_eq!(
+        app.submit_state.as_ref().unwrap().event,
+        SubmitEvent::Approve
+    );
+    assert!(app.pr_submit_rx.is_none());
+    app.cancel_submit();
+    app.displayed_gitcode_range = Some(("before".into(), "after".into()));
+    app.start_submit(SubmitEvent::Approve);
+    assert!(app.submit_state.is_none());
+}
+
+#[test]
+fn gitcode_deleted_line_link_uses_original_path_and_verified_base() {
+    use crate::forge::submit::{CommentAnchor, gitcode_deleted_line_url};
+    use crate::model::review::{GitCodeDraftRevision, GitCodeRevision};
+    let mut app = make_pr_app_with_single_modified_file("new.rs");
+    let file = &mut app.diff_files[0];
+    file.old_path = Some("old dir/hash#1.rs".into());
+    let row = &mut file.hunks[0].lines[1];
+    row.origin = LineOrigin::Deletion;
+    row.old_lineno = Some(11);
+    row.new_lineno = None;
+    let mut details = pr_details(false);
+    details.repository = ForgeRepository::gitcode("gitcode.com", "octo", "demo");
+    details.diff_start_sha = Some("target".into());
+    let mut comment = line_comment(LineSide::Old, None, Some(11));
+    comment.gitcode_revision = Some(Box::new(GitCodeDraftRevision {
+        revision: GitCodeRevision::from_details(&details).unwrap(),
+        subset: false,
+    }));
+    let anchor = Some(CommentAnchor::Line {
+        line: 11,
+        side: LineSide::Old,
+    });
+    assert_eq!(
+        gitcode_deleted_line_url(&comment, anchor, file, &details).as_deref(),
+        Some("https://gitcode.com/octo/demo/blob/0000/old%20dir/hash%231.rs#L11")
+    );
+    details.head_sha = "changed".into();
+    assert!(gitcode_deleted_line_url(&comment, anchor, file, &details).is_none());
 }

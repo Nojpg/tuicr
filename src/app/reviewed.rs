@@ -242,17 +242,23 @@ impl App {
         line: Option<u32>,
     ) -> std::result::Result<EditorTarget, String> {
         let display_path = file.display_path.display().to_string();
-        let Some(request) = ForgeFileLinesRequest::for_file(
-            pr.key.repository.clone(),
-            pr.base_sha.clone(),
-            pr.key.head_sha.clone(),
-            file.status,
-            file.old_path.as_ref(),
-            file.new_path.as_ref(),
-            (0, 0),
-        ) else {
-            return Err(format!("Cannot open {display_path}: the diff has no path"));
-        };
+        let request = match self.forge_backend.as_deref() {
+            Some(backend) => self.pr_context(backend, pr).whole_file_request(
+                file.old_path.as_ref(),
+                file.new_path.as_ref(),
+                file.status,
+            ),
+            None => ForgeFileLinesRequest::for_file(
+                pr.key.repository.clone(),
+                pr.base_sha.clone(),
+                pr.key.head_sha.clone(),
+                file.status,
+                file.old_path.as_ref(),
+                file.new_path.as_ref(),
+                (0, 0),
+            ),
+        }
+        .ok_or_else(|| format!("Cannot open {display_path}: the diff has no path"))?;
         let revision_path = request.path.clone();
         let sha = request.sha().to_string();
         let short = short_sha(&sha).to_string();

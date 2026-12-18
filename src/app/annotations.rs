@@ -14,8 +14,7 @@ impl App {
             let count = if let (DiffSource::PullRequest(pr), Some(backend)) =
                 (&self.diff_source, self.forge_backend.as_ref())
             {
-                let provider =
-                    ForgeContextProvider::for_pr(backend.as_ref(), &pr.key, pr.base_sha.clone());
+                let provider = self.pr_context(backend.as_ref(), pr);
                 provider
                     .file_line_count(old_path.as_ref(), new_path.as_ref(), status)
                     .ok()
@@ -36,6 +35,7 @@ impl App {
     /// Populate the file line count cache for all eligible files.
     /// Only enabled for diff sources where the worktree/index is the correct snapshot.
     pub(in crate::app) fn populate_file_line_count_cache(&mut self) {
+        self.gitcode_counts = None;
         self.file_line_count_cache.clear();
         if !self.eof_gap_enabled() {
             return;
@@ -56,8 +56,7 @@ impl App {
         {
             // One batched read: a PR can touch hundreds of files, and reading
             // them one at a time held up the first frame.
-            let provider =
-                ForgeContextProvider::for_pr(backend.as_ref(), &pr.key, pr.base_sha.clone());
+            let provider = self.pr_context(backend.as_ref(), pr);
             let files: Vec<_> = eligible
                 .iter()
                 .map(|&file_idx| {
@@ -65,6 +64,43 @@ impl App {
                     (file.old_path.as_ref(), file.new_path.as_ref(), file.status)
                 })
                 .collect();
+            if pr.key.repository.kind.uses_pinned_pr_diff() {
+                let requests: Vec<_> = eligible
+                    .into_iter()
+                    .zip(files)
+                    .filter_map(|(idx, (old, new, status))| {
+                        provider
+                            .whole_file_request(old, new, status)
+                            .map(|request| (idx, request))
+                    })
+                    .collect();
+                if requests.is_empty() {
+                    return;
+                }
+                let repo = pr.key.repository.clone();
+                let local = backend.local_checkout_path();
+                let options = self.forge_backend_options;
+                let (tx, rx) = std::sync::mpsc::channel();
+                self.gitcode_counts = Some(rx);
+                std::thread::spawn(move || {
+                    let worker = crate::forge::create_forge_backend(&repo, local, options);
+                    // Stop between batches when the user has left this revision.
+                    for batch in requests.chunks(16) {
+                        let counts = worker.file_line_counts(
+                            batch.iter().map(|(_, request)| request.clone()).collect(),
+                        );
+                        let results = batch
+                            .iter()
+                            .zip(counts)
+                            .filter_map(|((idx, _), count)| count.map(|n| (*idx, n)))
+                            .collect();
+                        if tx.send(results).is_err() {
+                            break;
+                        }
+                    }
+                });
+                return;
+            }
             let counts = provider.file_line_counts(&files);
             for (file_idx, count) in eligible.into_iter().zip(counts) {
                 if let Some(count) = count {
@@ -78,13 +114,38 @@ impl App {
         }
     }
 
+    /// Keep a completed receiver until the diff changes so unavailable files
+    /// don't trigger a fresh batch on every annotation rebuild.
+    pub fn poll_gitcode_counts(&mut self) {
+        let Some(rx) = &self.gitcode_counts else {
+            return;
+        };
+        let before = self.file_line_count_cache.len();
+        self.file_line_count_cache.extend(rx.try_iter().flatten());
+        if self.file_line_count_cache.len() == before {
+            return;
+        }
+        let cursor = self.diff_state.cursor_line;
+        let anchor = self.line_annotations.get(cursor).cloned();
+        self.rebuild_annotations();
+        if let Some(anchor) = anchor
+            && self.line_annotations.get(cursor) != Some(&anchor)
+            && let Some(index) = self
+                .line_annotations
+                .iter()
+                .position(|line| line == &anchor)
+        {
+            self.move_cursor_to_annotation(index);
+        }
+    }
+
     /// Rebuild the line annotations cache. Call this when:
     /// - Diff files change (load/reload)
     /// - Expansion state changes (expand/collapse gap)
     /// - Comments are added/removed
     /// - Diff view mode changes
     pub fn rebuild_annotations(&mut self) {
-        if self.file_line_count_cache.is_empty() {
+        if self.file_line_count_cache.is_empty() && self.gitcode_counts.is_none() {
             self.populate_file_line_count_cache();
         }
         // Which files are code-generated has to be known before the walk
@@ -437,7 +498,7 @@ impl App {
             String,
             std::collections::HashMap<(u32, LineSide), Vec<usize>>,
         > = std::collections::HashMap::new();
-        let visibility = self.session.remote_comments_visibility;
+        let visibility = self.inline_thread_visibility();
 
         for (thread_idx, thread) in self.forge_review_threads.iter().enumerate() {
             if visibility.render_decision(thread).is_none() {
@@ -473,7 +534,7 @@ impl App {
     /// old-side threads on every row with an old line number.
     pub(crate) fn remote_threads_outside_hunks(&self, file: &DiffFile) -> Vec<usize> {
         use crate::forge::remote_comments::{PrCommentsVisibility, RemoteCommentSide};
-        let visibility = self.session.remote_comments_visibility;
+        let visibility = self.inline_thread_visibility();
         if matches!(visibility, PrCommentsVisibility::Hide) || self.forge_review_threads.is_empty()
         {
             return Vec::new();

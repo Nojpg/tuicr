@@ -640,6 +640,8 @@ impl App {
             pending_draft_delete: None,
             pr_draft_delete_rx: None,
             pending_draft_state: None,
+            gitcode_thread: None,
+            gitcode_thread_write: None,
             pr_draft_state_rx: None,
             forge_config: crate::config::ForgeConfig::default(),
             username: crate::model::comment::DEFAULT_AUTHOR.to_string(),
@@ -649,6 +651,7 @@ impl App {
             pr_submit_rx: None,
             current_pr_head: None,
             pr_info: None,
+            pr_source_repository: None,
             pr_info_rows_cache: std::cell::RefCell::new(None),
             forge_backend_options: ForgeBackendOptions::default(),
             should_quit: false,
@@ -690,6 +693,7 @@ impl App {
             expanded_top: HashMap::new(),
             expanded_bottom: HashMap::new(),
             file_line_count_cache: HashMap::new(),
+            gitcode_counts: None,
             line_annotations: Vec::new(),
             colored_hunks: HashSet::new(),
             word_diff_ranges: HashMap::new(),
@@ -706,6 +710,7 @@ impl App {
             revision_review: None,
             pr_commits: Vec::new(),
             pr_last_reviewed_commit_index: None,
+            displayed_gitcode_range: None,
             pr_range_reload_state: None,
             pr_range_reload_rx: None,
             show_commit_selector: false,
@@ -1059,6 +1064,7 @@ impl App {
         app.forge_backend = Some(backend);
         app.forge_repository = Some(target_repo);
         app.pr_info = Some(opened.pr_info);
+        app.pr_source_repository = opened.source_repository;
         // PR open establishes the target repo directly; no further canonical
         // resolution needed on PR-tab entry (which won't happen anyway since
         // the user came straight from CLI into PR diff mode).
@@ -1083,9 +1089,7 @@ impl App {
             && pr.is_read_only()
         {
             let reason = pr.read_only_reason().unwrap_or("read only");
-            app.set_warning(format!(
-                "This PR is {reason} — only :submit comment is allowed"
-            ));
+            app.set_warning(pr_read_only_message(reason, pr.key.repository.kind));
         } else if let Some(message) = since_last_review_message {
             app.set_message(message);
         }

@@ -1,9 +1,8 @@
 //! Remote review comment/thread models.
 //!
-//! These types carry existing GitHub review discussions into the App for
-//! read-only display, filtering, and export. They are deliberately
-//! source-of-truth-on-remote: we never mutate, reply to, or persist them
-//! locally past the in-memory cache.
+//! These types carry existing review discussions into the App for display,
+//! filtering, and export. The forge owns the data. After a thread action
+//! the App refreshes its in-memory copy from the forge.
 
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};

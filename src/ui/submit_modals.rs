@@ -10,7 +10,7 @@ use ratatui::{
     widgets::{Block, Borders, Clear, List, ListItem, ListState, Paragraph, Wrap},
 };
 
-use crate::app::{App, SUBMIT_PICKER_EVENTS};
+use crate::app::App;
 use crate::forge::submit::{ResolverAction, SubmitEvent, UnmappableItem};
 use crate::input::{Action, KeyContext};
 use crate::ui::status_bar::hint_list;
@@ -36,7 +36,7 @@ pub fn render_submit_action_picker(frame: &mut Frame, app: &App) {
 
     let mut lines: Vec<Line> = Vec::new();
     lines.push(Line::from(""));
-    for (i, (label, _)) in SUBMIT_PICKER_EVENTS.iter().enumerate() {
+    for (i, (label, _)) in app.submit_picker_events().iter().enumerate() {
         let style = if i == app.submit_picker_cursor {
             Style::default().add_modifier(Modifier::REVERSED | Modifier::BOLD)
         } else {
@@ -202,6 +202,10 @@ pub fn render_submit_confirm(frame: &mut Frame, app: &App) {
         sha = short_sha(&state.commit_id)
     )));
 
+    if state.event == SubmitEvent::Approve && state.gitcode.is_some() {
+        lines.push(Line::from("Publish comments first, then approve this PR."));
+    }
+
     let stale = app.submit_head_is_stale();
     if stale {
         lines.push(Line::from(""));
@@ -250,7 +254,8 @@ pub fn render_submit_confirm(frame: &mut Frame, app: &App) {
 fn describe_row(app: &App, item: &UnmappableItem) -> String {
     let type_tag = crate::forge::submit::SubmitContext::new(&app.forge_config, &app.comment_types)
         .type_tag(&item.comment.comment_type);
-    let path = item.file.display();
+    let path =
+        crate::forge::submit::describe_location(&item.file, &item.comment, item.original_anchor);
     let content = item
         .comment
         .content
@@ -455,6 +460,7 @@ mod tests {
         reason: crate::forge::submit::UnmappableReason,
     ) -> UnmappableItem {
         UnmappableItem {
+            original_anchor: None,
             comment: Comment::new(body.to_string(), ty, None),
             file: PathBuf::from(file),
             reason,
@@ -531,6 +537,7 @@ mod tests {
         let mut app = make_pr_app();
         let n = 12;
         app.submit_state = Some(SubmitState {
+            gitcode: None,
             event: SubmitEvent::Comment,
             mappable: Vec::new(),
             unmappable: (0..n)
@@ -560,6 +567,7 @@ mod tests {
         use crate::forge::submit::UnmappableReason;
         let mut app = make_pr_app();
         app.submit_state = Some(SubmitState {
+            gitcode: None,
             event: SubmitEvent::Comment,
             mappable: Vec::new(),
             unmappable: vec![
@@ -607,6 +615,7 @@ mod tests {
             color: None,
         }];
         app.submit_state = Some(SubmitState {
+            gitcode: None,
             event: SubmitEvent::Comment,
             mappable: Vec::new(),
             unmappable: vec![
@@ -643,6 +652,7 @@ mod tests {
         use crate::forge::submit::UnmappableReason;
         let mut app = make_pr_app();
         app.submit_state = Some(SubmitState {
+            gitcode: None,
             event: SubmitEvent::Comment,
             mappable: Vec::new(),
             unmappable: vec![unmappable_item(
@@ -666,6 +676,7 @@ mod tests {
     fn confirm_renders_event_and_counts_for_comment_submission() {
         let mut app = make_pr_app();
         app.submit_state = Some(SubmitState {
+            gitcode: None,
             event: SubmitEvent::Comment,
             mappable: vec![inline(11), inline(12)],
             unmappable: Vec::new(),
@@ -707,6 +718,7 @@ mod tests {
         use crate::input::{Binding, Keymap};
         let mut app = make_pr_app();
         app.submit_state = Some(SubmitState {
+            gitcode: None,
             event: SubmitEvent::Comment,
             mappable: vec![inline(11)],
             unmappable: Vec::new(),
@@ -754,6 +766,7 @@ mod tests {
         let mut app = make_pr_app();
         app.current_pr_head = Some("ffff5678".to_string());
         app.submit_state = Some(SubmitState {
+            gitcode: None,
             event: SubmitEvent::RequestChanges,
             mappable: vec![inline(11)],
             unmappable: Vec::new(),
@@ -775,6 +788,7 @@ mod tests {
     fn confirm_shows_pending_review_title_and_no_event_line_for_draft() {
         let mut app = make_pr_app();
         app.submit_state = Some(SubmitState {
+            gitcode: None,
             event: SubmitEvent::Draft,
             mappable: vec![inline(11)],
             unmappable: Vec::new(),
@@ -797,6 +811,7 @@ mod tests {
     fn confirm_uses_gitlab_label_for_gitlab_draft() {
         let mut app = make_pr_app_for(ForgeRepository::gitlab("gitlab.com", "owner", "repo"));
         app.submit_state = Some(SubmitState {
+            gitcode: None,
             event: SubmitEvent::Draft,
             mappable: vec![inline(11)],
             unmappable: Vec::new(),
@@ -821,6 +836,7 @@ mod tests {
         use crate::forge::submit::UnmappableReason;
         let mut app = make_pr_app();
         app.submit_state = Some(SubmitState {
+            gitcode: None,
             event: SubmitEvent::Comment,
             mappable: vec![inline(11)],
             unmappable: vec![
@@ -853,6 +869,7 @@ mod tests {
         use crate::forge::submit::UnmappableReason;
         let mut app = make_pr_app();
         app.submit_state = Some(SubmitState {
+            gitcode: None,
             event: SubmitEvent::Comment,
             mappable: Vec::new(),
             unmappable: vec![unmappable_item(

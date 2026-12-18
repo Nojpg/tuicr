@@ -98,6 +98,7 @@ impl ContextProvider for VcsContextProvider<'_> {
 pub struct ForgeContextProvider<'a> {
     pub forge: &'a dyn ForgeBackend,
     pub repository: ForgeRepository,
+    pub source_repository: Option<ForgeRepository>,
     pub base_sha: String,
     pub head_sha: String,
 }
@@ -129,7 +130,7 @@ impl<'a> ForgeContextProvider<'a> {
             .collect()
     }
 
-    fn whole_file_request(
+    pub(crate) fn whole_file_request(
         &self,
         old_path: Option<&PathBuf>,
         new_path: Option<&PathBuf>,
@@ -146,7 +147,14 @@ impl<'a> ForgeContextProvider<'a> {
         line_range: (u32, u32),
     ) -> Option<ForgeFileLinesRequest> {
         ForgeFileLinesRequest::for_file(
-            self.repository.clone(),
+            if file_status == FileStatus::Deleted {
+                self.repository.clone()
+            } else {
+                self.source_repository
+                    .as_ref()
+                    .unwrap_or(&self.repository)
+                    .clone()
+            },
             self.base_sha.clone(),
             self.head_sha.clone(),
             file_status,
@@ -164,6 +172,7 @@ impl<'a> ForgeContextProvider<'a> {
         Self {
             forge,
             repository: key.repository.clone(),
+            source_repository: None,
             base_sha: base_sha.into(),
             head_sha: key.head_sha.clone(),
         }
@@ -308,6 +317,35 @@ mod tests {
         let seen = forge.seen.borrow();
         assert_eq!(seen.len(), 2);
         assert_eq!(seen[1].side, ForgeFileSide::Base);
+    }
+
+    #[test]
+    fn gitcode_fork_reads_renames_at_source_and_deletions_at_target() {
+        let forge = CapturingForge {
+            seen: RefCell::new(Vec::new()),
+            response: Vec::new(),
+        };
+        let target = ForgeRepository::gitcode("gitcode.com", "upstream", "demo");
+        let source = ForgeRepository::gitcode("gitcode.com", "contributor", "demo");
+        let key = PrSessionKey::new(target.clone(), 42, "head");
+        let mut provider = ForgeContextProvider::for_pr(&forge, &key, "base");
+        provider.source_repository = Some(source.clone());
+        let old = PathBuf::from("before");
+        let new = PathBuf::from("after");
+        let renamed = provider
+            .whole_file_request(Some(&old), Some(&new), FileStatus::Renamed)
+            .unwrap();
+        let deleted = provider
+            .whole_file_request(Some(&old), None, FileStatus::Deleted)
+            .unwrap();
+        assert_eq!(
+            (&renamed.repository, renamed.sha(), &renamed.path),
+            (&source, "head", &new)
+        );
+        assert_eq!(
+            (&deleted.repository, deleted.sha(), &deleted.path),
+            (&target, "base", &old)
+        );
     }
 
     #[test]

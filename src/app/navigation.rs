@@ -1317,7 +1317,7 @@ impl App {
             use crate::forge::remote_comments::{RemoteCommentSide, thread_display_lines};
             let mut map: HashMap<(u32, LineSide), usize> = HashMap::new();
             let path_str = path.to_string_lossy();
-            let visibility = self.session.remote_comments_visibility;
+            let visibility = self.inline_thread_visibility();
             for thread in &self.forge_review_threads {
                 if thread.path != *path_str {
                     continue;

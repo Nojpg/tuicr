@@ -1109,6 +1109,17 @@ pub fn render_help(frame: &mut Frame, app: &mut App) {
         ]),
         Line::from(vec![
             Span::styled(
+                "  :reply [text]",
+                Style::default().add_modifier(Modifier::BOLD),
+            ),
+            Span::raw("  Reply to the GitCode thread under the diff cursor"),
+        ]),
+        Line::from(vec![
+            Span::styled("  :resolve", Style::default().add_modifier(Modifier::BOLD)),
+            Span::raw("  Resolve the GitCode thread under the diff cursor"),
+        ]),
+        Line::from(vec![
+            Span::styled(
                 "  :submit comment",
                 Style::default().add_modifier(Modifier::BOLD),
             ),
@@ -1134,6 +1145,22 @@ pub fn render_help(frame: &mut Frame, app: &mut App) {
                 Style::default().add_modifier(Modifier::BOLD),
             ),
             Span::raw("  Push a pending (draft) review to the forge"),
+        ]),
+        Line::from(vec![
+            Span::styled(
+                "  :submit assume-posted",
+                Style::default().add_modifier(Modifier::BOLD),
+            ),
+            Span::raw(
+                "  Mark a GitCode comment or approval as posted after verifying it on the PR",
+            ),
+        ]),
+        Line::from(vec![
+            Span::styled(
+                "  :submit retry-pending",
+                Style::default().add_modifier(Modifier::BOLD),
+            ),
+            Span::raw("  Release a pending GitCode comment or approval for a later explicit retry"),
         ]),
         Line::from(vec![
             Span::styled("  :ready", Style::default().add_modifier(Modifier::BOLD)),

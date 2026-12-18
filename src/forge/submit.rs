@@ -14,8 +14,31 @@ use crate::app::{
     CommentTypeDefinition, resolve_comment_type_label, resolve_comment_type_raw_label,
 };
 use crate::config::ForgeConfig;
+use crate::error::Result;
+use crate::forge::traits::{PullRequestDetails, PullRequestTarget};
 use crate::model::comment::{Comment, CommentType};
+use crate::model::review::GitCodePendingOperation;
 use crate::model::{DiffFile, FileStatus, LineOrigin, LineRange, LineSide};
+
+pub(crate) fn submit_guarded_review(
+    reviewed: &PullRequestDetails,
+    body: &str,
+    body_ids: &[String],
+    comments: &[InlineComment],
+    approve: bool,
+    progress: &mut dyn FnMut(super::GitCodeSubmitProgress) -> Result<()>,
+) -> Result<()> {
+    super::gitcode::GitCodeGcBackend::new(Some(reviewed.repository.clone()))
+        .submit_review(reviewed, body, body_ids, comments, approve, progress)
+}
+
+pub(crate) fn reconcile_guarded_operation(
+    target: &PullRequestTarget,
+    operation: &GitCodePendingOperation,
+) -> Result<bool> {
+    super::gitcode::GitCodeGcBackend::new(target.repository.clone())
+        .reconcile_operation(target, operation)
+}
 
 /// The `[forge]` settings plus the config-resolved comment types. The types
 /// are needed because `CommentType` carries only an id — the user-facing
@@ -66,6 +89,11 @@ pub enum SubmitEvent {
 }
 
 impl SubmitEvent {
+    pub fn supported_by(self, kind: crate::forge::traits::ForgeKind) -> bool {
+        kind != crate::forge::traits::ForgeKind::GitCode
+            || matches!(self, Self::Comment | Self::Approve)
+    }
+
     /// GitHub `event` field value, if any. `Draft` returns `None` because the
     /// pending-review behavior is triggered by omitting `event`.
     pub fn github_event(self) -> Option<&'static str> {
@@ -201,6 +229,8 @@ pub enum UnmappableReason {
     /// The comment is on a commit message, which is not a file of the PR
     /// diff. tuicr posts no inline comments there.
     CommitMessage,
+    UnsupportedGitCodeAnchor,
+    UnverifiedGitCodeRevision,
 }
 
 impl UnmappableReason {
@@ -212,6 +242,10 @@ impl UnmappableReason {
             UnmappableReason::TooLargeFile => "file too large",
             UnmappableReason::LineNotInDiff => "line not in current diff",
             UnmappableReason::CommitMessage => "commit message comments are not posted inline",
+            UnmappableReason::UnsupportedGitCodeAnchor => {
+                "GitCode requires one added or unchanged diff line"
+            }
+            UnmappableReason::UnverifiedGitCodeRevision => "draft revision could not be verified",
         }
     }
 }
@@ -262,6 +296,89 @@ pub enum CommentAnchor {
     Line { line: u32, side: LineSide },
     /// Multi-line range. Range info comes from `comment.line_range`.
     Range,
+}
+
+/// Link a deleted line only when its original path and revision are known.
+pub(crate) fn gitcode_deleted_line_url(
+    comment: &Comment,
+    anchor: Option<CommentAnchor>,
+    file: &DiffFile,
+    reviewed: &crate::forge::traits::PullRequestDetails,
+) -> Option<String> {
+    use crate::forge::{forge_path, percent_encode_component, percent_encode_path};
+    let line = match anchor? {
+        CommentAnchor::Line {
+            line,
+            side: LineSide::Old,
+        } => line,
+        CommentAnchor::Range if comment.side == Some(LineSide::Old) => {
+            comment.line_range.filter(LineRange::is_single)?.start
+        }
+        _ => return None,
+    };
+    let draft = comment.gitcode_revision.as_ref()?;
+    if draft.subset
+        || draft.revision != crate::model::review::GitCodeRevision::from_details(reviewed)?
+        || find_diff_anchor(file, line, LineSide::Old)?.origin != LineOrigin::Deletion
+    {
+        return None;
+    }
+    let repo = &reviewed.repository;
+    let path = file.old_path.as_ref()?;
+    path.to_str()?;
+    Some(format!(
+        "https://gitcode.com/{}/{}/blob/{}/{}#L{line}",
+        percent_encode_component(&repo.owner),
+        percent_encode_component(&repo.name),
+        percent_encode_component(&draft.revision.base_sha),
+        percent_encode_path(&forge_path(path))
+    ))
+}
+
+pub fn map_gitcode_comment(
+    comment: &Comment,
+    anchor: CommentAnchor,
+    file: &DiffFile,
+    revision: &crate::model::review::GitCodeRevision,
+    ctx: SubmitContext<'_>,
+) -> MappedComment {
+    let anchor = match anchor {
+        CommentAnchor::Line { line, side } if comment.side == Some(side) => Some((line, side)),
+        CommentAnchor::Range => comment
+            .line_range
+            .filter(LineRange::is_single)
+            .and_then(|range| Some((range.end, comment.side?))),
+        _ => None,
+    };
+    // GitCode v5 takes the new line even when context was selected on the left.
+    let position = anchor
+        .and_then(|(line, side)| find_diff_anchor(file, line, side))
+        .filter(|pos| matches!(pos.origin, LineOrigin::Addition | LineOrigin::Context));
+    let reason = if let Some(position) = position {
+        if comment
+            .gitcode_revision
+            .as_ref()
+            .is_some_and(|draft| !draft.subset && &draft.revision == revision)
+        {
+            return map_comment(
+                comment,
+                CommentAnchor::Line {
+                    line: position.new_line,
+                    side: LineSide::New,
+                },
+                file,
+                ctx,
+            );
+        }
+        UnmappableReason::UnverifiedGitCodeRevision
+    } else {
+        UnmappableReason::UnsupportedGitCodeAnchor
+    };
+    MappedComment::Unmappable {
+        comment: comment.clone(),
+        file: file.display_path().clone(),
+        reason,
+    }
 }
 
 /// Map a single local `Comment` to either an inline GitHub comment or an
@@ -491,6 +608,7 @@ pub struct UnmappableItem {
     pub comment: Comment,
     pub file: PathBuf,
     pub reason: UnmappableReason,
+    pub original_anchor: Option<CommentAnchor>,
 }
 
 /// What the resolver decided to do with an unmappable comment.
@@ -509,6 +627,43 @@ pub enum ResolverAction {
 pub struct MovedToSummaryItem {
     pub comment: Comment,
     pub file: PathBuf,
+    pub original_anchor: Option<CommentAnchor>,
+}
+
+pub fn describe_location(
+    file: &std::path::Path,
+    comment: &Comment,
+    anchor: Option<CommentAnchor>,
+) -> String {
+    let mut location = file.display().to_string();
+    let Some(anchor) = anchor else {
+        return location;
+    };
+    let side = |side| if side == LineSide::Old { "~" } else { "" };
+    match anchor {
+        CommentAnchor::FileLevel => {}
+        CommentAnchor::Line {
+            line,
+            side: line_side,
+        } => {
+            location.push_str(&format!(":{}{line}", side(line_side)));
+        }
+        CommentAnchor::Range => {
+            if let Some(range) = comment.line_range {
+                let marker = side(comment.side.unwrap_or_default());
+                if range.is_single() {
+                    location.push_str(&format!(":{marker}{}", range.start));
+                } else {
+                    location.push_str(&format!(":{marker}{}-{marker}{}", range.start, range.end));
+                }
+            }
+        }
+    }
+    if let Some(commit) = &comment.commit_id {
+        let short: String = commit.chars().take(8).collect();
+        location.push_str(&format!(" (commit {short})"));
+    }
+    location
 }
 
 /// Builds the GitHub review body. Returns an empty string when there's
@@ -545,7 +700,7 @@ pub fn build_review_body(
             } else {
                 String::new()
             };
-            let path = item.file.display();
+            let path = describe_location(&item.file, &item.comment, item.original_anchor);
             block.push_str(&format!(
                 "- {prefix}{path}: {body}\n",
                 body = item.comment.content
@@ -675,6 +830,84 @@ mod tests {
             CommentType::from_id("note"),
             None,
         )
+    }
+
+    #[test]
+    fn gitcode_maps_single_added_and_context_lines_on_the_cumulative_revision() {
+        use crate::model::review::{GitCodeDraftRevision, GitCodeRevision};
+        let revision = GitCodeRevision {
+            base_sha: "base".into(),
+            start_sha: "target".into(),
+            head_sha: "head".into(),
+        };
+        let file = typical_file();
+        let config = default_config();
+        let types = test_comment_types();
+        let ctx = ctx_of(&config, &types);
+        let mut comment = comment_with_line(LineSide::New, Some(11), None);
+        let anchor = CommentAnchor::Line {
+            line: 11,
+            side: LineSide::New,
+        };
+        assert!(matches!(
+            map_gitcode_comment(&comment, anchor, &file, &revision, ctx),
+            MappedComment::Unmappable {
+                reason: UnmappableReason::UnverifiedGitCodeRevision,
+                ..
+            }
+        ));
+        comment.gitcode_revision = Some(Box::new(GitCodeDraftRevision {
+            revision: revision.clone(),
+            subset: false,
+        }));
+        assert!(matches!(
+            map_gitcode_comment(&comment, anchor, &file, &revision, ctx),
+            MappedComment::Inline(InlineComment { line: 11, .. })
+        ));
+        let context = CommentAnchor::Line {
+            line: 12,
+            side: LineSide::New,
+        };
+        assert!(matches!(
+            map_gitcode_comment(&comment, context, &file, &revision, ctx),
+            MappedComment::Inline(InlineComment {
+                line: 12,
+                counterpart_line: Some(12),
+                ..
+            })
+        ));
+        let mut left = comment.clone();
+        left.side = Some(LineSide::Old);
+        let old = |line| CommentAnchor::Line {
+            line,
+            side: LineSide::Old,
+        };
+        assert!(matches!(
+            map_gitcode_comment(&left, old(12), &file, &revision, ctx),
+            MappedComment::Inline(InlineComment {
+                line: 12,
+                side: GhSide::Right,
+                counterpart_line: Some(12),
+                ..
+            })
+        ));
+        for unsupported in [old(11), CommentAnchor::FileLevel] {
+            assert!(matches!(
+                map_gitcode_comment(&left, unsupported, &file, &revision, ctx),
+                MappedComment::Unmappable {
+                    reason: UnmappableReason::UnsupportedGitCodeAnchor,
+                    ..
+                }
+            ));
+        }
+        comment.gitcode_revision.as_mut().unwrap().subset = true;
+        assert!(matches!(
+            map_gitcode_comment(&comment, anchor, &file, &revision, ctx),
+            MappedComment::Unmappable {
+                reason: UnmappableReason::UnverifiedGitCodeRevision,
+                ..
+            }
+        ));
     }
 
     /// Infer the `CommentAnchor` from a test fixture's `Comment` shape.
@@ -1271,6 +1504,7 @@ mod tests {
     #[test]
     fn should_render_unplaced_comments_section() {
         let item = MovedToSummaryItem {
+            original_anchor: None,
             comment: Comment::new("kaboom".to_string(), CommentType::from_id("issue"), None),
             file: PathBuf::from("src/lib.rs"),
         };
@@ -1287,6 +1521,7 @@ mod tests {
     fn should_render_review_level_above_unplaced_section() {
         let review = vec![note("top")];
         let summary = vec![MovedToSummaryItem {
+            original_anchor: None,
             comment: Comment::new("middle".to_string(), CommentType::from_id("note"), None),
             file: PathBuf::from("a.rs"),
         }];
@@ -1315,6 +1550,7 @@ mod tests {
     fn should_omit_type_prefix_for_none_typed_comments_even_when_enabled() {
         let comments = vec![Comment::new("untyped".to_string(), CommentType::None, None)];
         let summary = vec![MovedToSummaryItem {
+            original_anchor: None,
             comment: Comment::new("also untyped".to_string(), CommentType::None, None),
             file: PathBuf::from("a.rs"),
         }];
@@ -1400,6 +1636,7 @@ mod tests {
         assert!(body.contains("[💬 NOTE] a thought"), "body was: {body}");
 
         let item = MovedToSummaryItem {
+            original_anchor: None,
             comment: Comment::new("unplaced".to_string(), CommentType::from_id("emoji"), None),
             file: PathBuf::from("a.rs"),
         };

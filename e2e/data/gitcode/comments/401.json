@@ -1,0 +1,20 @@
+{
+  "id": "401",
+  "note_id": "401",
+  "body": "GitCode general thread",
+  "author": {
+    "id": 42,
+    "login": "alice",
+    "name": "Alice"
+  },
+  "user": {
+    "id": 42,
+    "login": "alice",
+    "name": "Alice"
+  },
+  "discussion_id": "general-discussion",
+  "resolved": false,
+  "reply": [],
+  "is_outdated": false,
+  "comment_type": "pr_comment"
+}

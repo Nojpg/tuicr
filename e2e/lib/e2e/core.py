@@ -241,7 +241,7 @@ def _setup_env() -> tuple[str, str, dict[str, str]]:
 
 LOCALE, TOOL_PATH, GIT_ENV = _setup_env()
 ROOT = Path(os.environ["E2E_ROOT"])
-FAKE_BIN = _fake_bin(ROOT)  # the fake gh/glab/tea/bkt, first on the child's PATH
+FAKE_BIN = _fake_bin(ROOT)  # the fake forge CLI wrappers, first on the child's PATH
 GIT = str(ROOT / ".harness" / "bin" / "git")  # the run's git (see _resolve_git), for fixture commands
 OUT = Path(os.environ["E2E_OUT"])
 SOCKET = os.environ["E2E_SOCKET"]

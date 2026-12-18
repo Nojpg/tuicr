@@ -986,7 +986,7 @@ fn render_remote_threads_for_anchor(
     side: LineSide,
     comment_bars: &mut Vec<crate::ui::diff_view::CommentBarAnchor>,
 ) {
-    let visibility = app.session.remote_comments_visibility;
+    let visibility = app.inline_thread_visibility();
     if matches!(visibility, PrCommentsVisibility::Hide) {
         return;
     }

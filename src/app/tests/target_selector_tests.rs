@@ -1,5 +1,6 @@
 use crate::app::init::PrDisplayOptions;
 use crate::app::*;
+use crate::forge::pr_open::{PrFetchSnapshot, fetch_pr_snapshot};
 use crate::forge::selector::PullRequestsTab;
 use crate::forge::traits::{
     PullRequestReviewMetadata, PullRequestReviewRecord, PullRequestSummary,
@@ -1008,11 +1009,16 @@ fn should_show_single_pr_commit_message_on_open_and_same_head_reload() {
 
     // when the same head is refreshed
     app.finish_pr_reload(
-        details.clone(),
-        structured_patch(patch),
-        vec![commit],
-        PullRequestReviewMetadata::default(),
-        crate::forge::traits::PullRequestInfo::from_details(details),
+        PrFetchSnapshot {
+            data: (
+                details.clone(),
+                structured_patch(patch),
+                vec![commit],
+                PullRequestReviewMetadata::default(),
+                crate::forge::traits::PullRequestInfo::from_details(details),
+            ),
+            source_repository: None,
+        },
         &request,
     )
     .unwrap();
@@ -1139,11 +1145,16 @@ fn should_keep_selected_pr_diff_on_same_head_reload_and_refresh_cumulative_cache
 
     // when a same-head reload delivers the cumulative PR diff
     app.finish_pr_reload(
-        details.clone(),
-        structured_patch(&reload_patch),
-        commits,
-        PullRequestReviewMetadata::default(),
-        crate::forge::traits::PullRequestInfo::from_details(details),
+        PrFetchSnapshot {
+            data: (
+                details.clone(),
+                structured_patch(&reload_patch),
+                commits,
+                PullRequestReviewMetadata::default(),
+                crate::forge::traits::PullRequestInfo::from_details(details),
+            ),
+            source_repository: None,
+        },
         &request,
     )
     .unwrap();
@@ -1222,11 +1233,16 @@ fn should_refresh_the_cumulative_cache_on_an_unchanged_identity_reload() {
         restore_overview_cursor: None,
     };
     app.finish_pr_reload(
-        details.clone(),
-        structured_patch(&reload_patch),
-        commits,
-        PullRequestReviewMetadata::default(),
-        crate::forge::traits::PullRequestInfo::from_details(details.clone()),
+        PrFetchSnapshot {
+            data: (
+                details.clone(),
+                structured_patch(&reload_patch),
+                commits,
+                PullRequestReviewMetadata::default(),
+                crate::forge::traits::PullRequestInfo::from_details(details.clone()),
+            ),
+            source_repository: None,
+        },
         &request,
     )
     .unwrap();
@@ -1501,8 +1517,7 @@ fn should_surface_pr_open_error_into_selector_state() {
         summary.number,
         summary.number.to_string(),
     );
-    let outcome = crate::forge::pr_open::fetch_pr_data(&FailingForgeBackend, target)
-        .map_err(|e| e.to_string());
+    let outcome = fetch_pr_snapshot(&FailingForgeBackend, target).map_err(|e| e.to_string());
     tx.send(crate::app::PrOpenEvent::Done {
         request,
         result: outcome,
@@ -2510,11 +2525,16 @@ fn should_carry_reviewed_state_through_finish_pr_reload_when_head_advances() {
     let mut details_b = details_a.clone();
     details_b.head_sha = "bbbbbbbbbbbbbbbb".to_string();
     app.finish_pr_reload(
-        details_b.clone(),
-        structured_patch(&two_file_patch("newer changed")),
-        Vec::new(),
-        PullRequestReviewMetadata::default(),
-        crate::forge::traits::PullRequestInfo::from_details(details_b),
+        PrFetchSnapshot {
+            data: (
+                details_b.clone(),
+                structured_patch(&two_file_patch("newer changed")),
+                Vec::new(),
+                PullRequestReviewMetadata::default(),
+                crate::forge::traits::PullRequestInfo::from_details(details_b),
+            ),
+            source_repository: None,
+        },
         &request,
     )
     .unwrap();
@@ -2564,11 +2584,16 @@ fn should_keep_reviewed_state_through_finish_pr_reload_when_head_unchanged() {
     details.base_sha = "retargeted-base".to_string();
     // when the async reload finish path refreshes the same head
     app.finish_pr_reload(
-        details.clone(),
-        structured_patch(&two_file_patch("new changed")),
-        Vec::new(),
-        PullRequestReviewMetadata::default(),
-        crate::forge::traits::PullRequestInfo::from_details(details),
+        PrFetchSnapshot {
+            data: (
+                details.clone(),
+                structured_patch(&two_file_patch("new changed")),
+                Vec::new(),
+                PullRequestReviewMetadata::default(),
+                crate::forge::traits::PullRequestInfo::from_details(details),
+            ),
+            source_repository: None,
+        },
         &request,
     )
     .unwrap();
@@ -3431,13 +3456,16 @@ fn configured_comments_visibility_seeds_the_async_pr_open_path() {
     details.repository = ForgeRepository::gitlab("gitlab.com", "owner", "repo");
     tx.send(crate::app::PrOpenEvent::Done {
         request,
-        result: Ok((
-            details.clone(),
-            structured_patch(crate::forge::github::gh::tests_fixture::SIMPLE_PATCH),
-            Vec::new(),
-            crate::forge::traits::PullRequestReviewMetadata::default(),
-            crate::forge::traits::PullRequestInfo::from_details(details.clone()),
-        )),
+        result: Ok(PrFetchSnapshot {
+            data: (
+                details.clone(),
+                structured_patch(crate::forge::github::gh::tests_fixture::SIMPLE_PATCH),
+                Vec::new(),
+                crate::forge::traits::PullRequestReviewMetadata::default(),
+                crate::forge::traits::PullRequestInfo::from_details(details.clone()),
+            ),
+            source_repository: None,
+        }),
     })
     .unwrap();
 
@@ -3584,6 +3612,7 @@ fn should_apply_remote_threads_event_when_relevant() {
         repository: pr_key.repository.clone(),
         pr_number: pr_key.number,
         head_sha: pr_key.head_sha.clone(),
+        confirmed_gitcode_ids: HashSet::new(),
         // The same forge thread can appear more than once in a malformed or
         // overlapping paginated response; the UI must keep one copy.
         threads: Ok(vec![
@@ -3620,6 +3649,7 @@ fn should_discard_stale_remote_threads_event_after_switching_pr() {
         repository: ForgeRepository::github("github.com", "agavra", "tuicr"),
         pr_number: 999,                         // wrong number
         head_sha: "definitely-not-this".into(), // wrong head
+        confirmed_gitcode_ids: HashSet::new(),
         threads: Ok(vec![sample_thread(2, "stale", false, false)]),
         summaries: Ok(Vec::new()),
     })
@@ -3653,13 +3683,16 @@ fn pr_open_landing_mid_delete_prompt_drops_the_prompt() {
     details.repository = ForgeRepository::gitlab("gitlab.com", "owner", "repo");
     tx.send(crate::app::PrOpenEvent::Done {
         request,
-        result: Ok((
-            details.clone(),
-            structured_patch(crate::forge::github::gh::tests_fixture::SIMPLE_PATCH),
-            Vec::new(),
-            crate::forge::traits::PullRequestReviewMetadata::default(),
-            crate::forge::traits::PullRequestInfo::from_details(details.clone()),
-        )),
+        result: Ok(PrFetchSnapshot {
+            data: (
+                details.clone(),
+                structured_patch(crate::forge::github::gh::tests_fixture::SIMPLE_PATCH),
+                Vec::new(),
+                crate::forge::traits::PullRequestReviewMetadata::default(),
+                crate::forge::traits::PullRequestInfo::from_details(details.clone()),
+            ),
+            source_repository: None,
+        }),
     })
     .unwrap();
     app.poll_pr_open_events();
@@ -3910,11 +3943,16 @@ fn same_head_reload(
         restore_overview_cursor: None,
     };
     app.finish_pr_reload(
-        details.clone(),
-        structured_patch(two_hunk_patch()),
-        commits,
-        metadata,
-        crate::forge::traits::PullRequestInfo::from_details(details),
+        PrFetchSnapshot {
+            data: (
+                details.clone(),
+                structured_patch(two_hunk_patch()),
+                commits,
+                metadata,
+                crate::forge::traits::PullRequestInfo::from_details(details),
+            ),
+            source_repository: None,
+        },
         &request,
     )
     .unwrap();
@@ -4320,11 +4358,16 @@ fn same_head_reload_new_head(
         restore_overview_cursor: None,
     };
     app.finish_pr_reload(
-        new.clone(),
-        structured_patch(crate::forge::github::gh::tests_fixture::SIMPLE_PATCH),
-        vec![commit_a.clone(), commit_b],
-        PullRequestReviewMetadata::default(),
-        crate::forge::traits::PullRequestInfo::from_details(new.clone()),
+        PrFetchSnapshot {
+            data: (
+                new.clone(),
+                structured_patch(crate::forge::github::gh::tests_fixture::SIMPLE_PATCH),
+                vec![commit_a.clone(), commit_b],
+                PullRequestReviewMetadata::default(),
+                crate::forge::traits::PullRequestInfo::from_details(new.clone()),
+            ),
+            source_repository: None,
+        },
         &request,
     )
     .unwrap();

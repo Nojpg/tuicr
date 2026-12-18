@@ -10,6 +10,8 @@ use crate::model::{DiffLine, FilePatch, FileStatus};
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ForgeKind {
+    #[serde(rename = "gitcode")]
+    GitCode,
     GitHub,
     GitLab,
     /// Gitea and Forgejo (including Codeberg), reached through the `tea` CLI.
@@ -28,6 +30,7 @@ impl ForgeKind {
     /// Brand name as users expect to see it, for messages and export headers.
     pub fn display_name(self) -> &'static str {
         match self {
+            ForgeKind::GitCode => "GitCode",
             ForgeKind::GitHub => "GitHub",
             ForgeKind::GitLab => "GitLab",
             ForgeKind::Gitea => "Gitea/Forgejo",
@@ -41,6 +44,7 @@ impl ForgeKind {
     /// (`[gitlab @dave]`); diff search matches against the same text.
     pub fn badge_label(self) -> &'static str {
         match self {
+            ForgeKind::GitCode => "gitcode",
             ForgeKind::GitHub => "github",
             ForgeKind::GitLab => "gitlab",
             ForgeKind::Gitea => "gitea/forgejo",
@@ -54,6 +58,7 @@ impl ForgeKind {
     /// them in the selector's Pull Requests tab. `Open` always comes first.
     pub fn pr_list_scopes(self) -> &'static [PullRequestListScope] {
         match self {
+            ForgeKind::GitCode => &[PullRequestListScope::Open],
             // Only GitHub tells a personal review request apart from one
             // made through a team the user belongs to.
             ForgeKind::GitHub => &[
@@ -79,7 +84,7 @@ impl ForgeKind {
     pub fn allows_bare_request_changes(self) -> bool {
         match self {
             ForgeKind::GitLab | ForgeKind::Bitbucket | ForgeKind::AzureDevOps => true,
-            ForgeKind::GitHub | ForgeKind::Gitea | ForgeKind::Gerrit => false,
+            ForgeKind::GitCode | ForgeKind::GitHub | ForgeKind::Gitea | ForgeKind::Gerrit => false,
         }
     }
 
@@ -93,7 +98,8 @@ impl ForgeKind {
                 Err(GITLAB_MAX_LINES_ABOVE)
             }
             ForgeKind::GitLab => Ok(format!("suggestion:-{lines_above}+0")),
-            ForgeKind::GitHub
+            ForgeKind::GitCode
+            | ForgeKind::GitHub
             | ForgeKind::Gitea
             | ForgeKind::Bitbucket
             | ForgeKind::AzureDevOps
@@ -106,12 +112,34 @@ impl ForgeKind {
     pub fn supports_custom_pr_search(self) -> bool {
         match self {
             ForgeKind::GitHub => true,
-            ForgeKind::GitLab
+            ForgeKind::GitCode
+            | ForgeKind::GitLab
             | ForgeKind::Gitea
             | ForgeKind::Bitbucket
             | ForgeKind::AzureDevOps
             | ForgeKind::Gerrit => false,
         }
+    }
+
+    /// Review writes require a durable pending record and verified readback.
+    pub fn requires_guarded_submission(self) -> bool {
+        self == Self::GitCode
+    }
+
+    /// A closed or merged PR can still receive a comment review.
+    pub fn allows_closed_pr_comments(self) -> bool {
+        self != Self::GitCode
+    }
+
+    /// Review threads can be replied to and inline threads can be resolved.
+    pub fn supports_thread_updates(self) -> bool {
+        self == Self::GitCode
+    }
+
+    /// The displayed PR diff and file requests use exact revision metadata,
+    /// which can include a separate source repository for a fork.
+    pub fn uses_pinned_pr_diff(self) -> bool {
+        self == Self::GitCode
     }
 }
 
@@ -124,6 +152,19 @@ pub struct ForgeRepository {
 }
 
 impl ForgeRepository {
+    pub fn gitcode(
+        host: impl Into<String>,
+        owner: impl Into<String>,
+        name: impl Into<String>,
+    ) -> Self {
+        Self {
+            kind: ForgeKind::GitCode,
+            host: crate::slug::normalized_host(&host.into()),
+            owner: owner.into(),
+            name: name.into(),
+        }
+    }
+
     pub fn github(
         host: impl Into<String>,
         owner: impl Into<String>,
@@ -241,7 +282,8 @@ impl ForgeRepository {
                 crate::forge::gerrit::api::gerrit_project(self)
             );
         }
-        if self.host == "github.com"
+        if self.host == "gitcode.com"
+            || self.host == "github.com"
             || self.host == "gitlab.com"
             || self.host == "bitbucket.org"
             || self.host == "dev.azure.com"
@@ -405,7 +447,7 @@ pub struct PullRequestDetails {
     pub updated_at: Option<DateTime<Utc>>,
     pub closed: bool,
     pub merged_at: Option<DateTime<Utc>>,
-    /// GitLab diff start SHA for inline comment position anchoring.
+    /// GitLab and GitCode diff start SHA for inline comment position anchoring.
     /// None for GitHub; populated from `diff_refs.start_sha` for GitLab.
     #[serde(default)]
     pub diff_start_sha: Option<String>,
@@ -791,6 +833,15 @@ pub trait ForgeBackend {
         let details = self.get_pull_request(target)?;
         Ok(PullRequestInfo::from_details(details))
     }
+    /// Fetch panel metadata and the repository containing the PR's head.
+    /// Backends that read both sides through the target repository need only
+    /// implement `get_pull_request_info`.
+    fn get_pull_request_info_with_source(
+        &self,
+        target: PullRequestTarget,
+    ) -> Result<(PullRequestInfo, Option<ForgeRepository>)> {
+        Ok((self.get_pull_request_info(target)?, None))
+    }
     fn get_pull_request_diff(&self, pr: &PullRequestDetails) -> Result<Vec<FilePatch>>;
     /// Fetch the requested file lines from the forge for context expansion.
     /// Implementations may optimize by reading from a local checkout when
@@ -870,6 +921,29 @@ pub trait ForgeBackend {
         start_sha: &str,
         end_sha: &str,
     ) -> Result<Vec<FilePatch>>;
+    /// Use the source repository captured when the displayed PR was loaded.
+    fn get_pull_request_commit_range_diff_with_source(
+        &self,
+        pr: &PullRequestDetails,
+        start_sha: &str,
+        end_sha: &str,
+        _source_repository: Option<ForgeRepository>,
+    ) -> Result<Vec<FilePatch>> {
+        self.get_pull_request_commit_range_diff(pr, start_sha, end_sha)
+    }
+
+    /// Reply to a thread, or resolve it when no reply body is given.
+    fn update_review_thread(
+        &self,
+        _pr: &PullRequestDetails,
+        _discussion_id: &str,
+        _root_id: &str,
+        _reply: Option<&str>,
+    ) -> Result<()> {
+        Err(TuicrError::UnsupportedOperation(
+            "This forge does not support review thread updates".into(),
+        ))
+    }
     /// Resolve the commit the PR's displayed diff is actually taken *from*.
     ///
     /// Forge PR diffs are three-dot: the old side is the merge base of the

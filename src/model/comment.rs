@@ -192,6 +192,9 @@ pub struct Comment {
     /// comments are always shown.
     #[serde(default)]
     pub commit_id: Option<String>,
+    /// The displayed GitCode revision when this line draft was created.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gitcode_revision: Option<Box<super::review::GitCodeDraftRevision>>,
 }
 
 impl Comment {
@@ -209,6 +212,7 @@ impl Comment {
             remote_review_id: None,
             remote_comment_id: None,
             commit_id: None,
+            gitcode_revision: None,
         }
     }
 
@@ -232,6 +236,7 @@ impl Comment {
             remote_review_id: None,
             remote_comment_id: None,
             commit_id: None,
+            gitcode_revision: None,
         }
     }
 

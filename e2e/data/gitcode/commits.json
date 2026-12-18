@@ -1,0 +1,54 @@
+[
+  {
+    "sha": "2222222222222222222222222222222222222222",
+    "commit": {
+      "message": "Add farewell\n\nSynthetic second commit.",
+      "author": {
+        "name": "Alice",
+        "email": "alice@example.test",
+        "date": "2026-01-02T03:04:05Z"
+      },
+      "committer": {
+        "name": "Alice",
+        "email": "alice@example.test",
+        "date": "2026-01-02T03:04:05Z"
+      }
+    },
+    "author": {
+      "id": 42,
+      "login": "alice",
+      "name": "Alice"
+    },
+    "parents": [
+      {
+        "sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      }
+    ]
+  },
+  {
+    "sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "commit": {
+      "message": "Add greeting",
+      "author": {
+        "name": "Alice",
+        "email": "alice@example.test",
+        "date": "2026-01-02T03:04:05Z"
+      },
+      "committer": {
+        "name": "Alice",
+        "email": "alice@example.test",
+        "date": "2026-01-02T03:04:05Z"
+      }
+    },
+    "author": {
+      "id": 42,
+      "login": "alice",
+      "name": "Alice"
+    },
+    "parents": [
+      {
+        "sha": "1111111111111111111111111111111111111111"
+      }
+    ]
+  }
+]

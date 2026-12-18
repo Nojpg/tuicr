@@ -172,6 +172,9 @@ impl PullRequestsTab {
     ) -> Option<(ForgeRepository, PullRequestListScope)> {
         let repository = self.repository()?.clone();
         let next_scope = self.scope().next_for(repository.kind);
+        if next_scope == self.scope() {
+            return None;
+        }
         *self = PullRequestsTab::Loading {
             repository: repository.clone(),
             scope: next_scope,
@@ -502,6 +505,19 @@ mod tests {
             state: "OPEN".to_string(),
             is_draft: false,
         }
+    }
+
+    #[test]
+    fn gitcode_single_scope_preserves_loaded_rows_and_filter() {
+        let repo = ForgeRepository::gitcode("gitcode.com", "octo", "demo");
+        let mut tab = PullRequestsTab::Loading {
+            repository: repo,
+            scope: PullRequestListScope::Open,
+        };
+        tab.apply_initial_load(Ok((Vec::new(), false)));
+        tab.set_filter("review".into());
+        assert!(tab.toggle_scope_and_start_reload().is_none());
+        assert!(matches!(tab, PullRequestsTab::Loaded { filter, .. } if filter == "review"));
     }
 
     #[test]

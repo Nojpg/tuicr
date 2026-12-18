@@ -1,0 +1,29 @@
+{
+  "id": 301,
+  "note_id": 301,
+  "body": "GitCode outdated thread",
+  "author": {
+    "id": 42,
+    "login": "alice",
+    "name": "Alice"
+  },
+  "user": {
+    "id": 42,
+    "login": "alice",
+    "name": "Alice"
+  },
+  "discussion_id": "obsolete-discussion",
+  "resolved": false,
+  "position": {
+    "position_type": "text",
+    "old_path": "src/greet.rs",
+    "new_path": "src/greet.rs",
+    "new_line": "6",
+    "base_sha": "1111111111111111111111111111111111111111",
+    "start_sha": "9999999999999999999999999999999999999999",
+    "head_sha": "0000000000000000000000000000000000000000"
+  },
+  "reply": [],
+  "is_outdated": true,
+  "comment_type": "diff_comment"
+}

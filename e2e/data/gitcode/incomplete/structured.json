@@ -1,0 +1,121 @@
+{
+  "code": 0,
+  "count": 3,
+  "diff_refs": {
+    "base_sha": "1111111111111111111111111111111111111111",
+    "start_sha": "9999999999999999999999999999999999999999",
+    "head_sha": "2222222222222222222222222222222222222222"
+  },
+  "diffs": [
+    {
+      "statistic": {
+        "old_path": "src/legacy.rs",
+        "new_path": "src/legacy.rs",
+        "a_mode": "100644",
+        "b_mode": "0",
+        "new_file": false,
+        "deleted_file": true,
+        "renamed_file": false,
+        "binary": false,
+        "too_large": false,
+        "additions": 0,
+        "deletions": 2
+      },
+      "content": {
+        "text": [
+          {
+            "type": "match",
+            "line_content": "@@ -1,2 +0,0 @@",
+            "old_line": "...",
+            "new_line": "..."
+          },
+          {
+            "line_content": "-// legacy greeting",
+            "type": "old",
+            "old_line": {
+              "line_num": 1
+            },
+            "new_line": {
+              "line_num": ""
+            }
+          },
+          {
+            "line_content": "-// legacy farewell",
+            "type": "old",
+            "old_line": {
+              "line_num": 2
+            },
+            "new_line": {
+              "line_num": ""
+            }
+          }
+        ]
+      }
+    },
+    {
+      "statistic": {
+        "old_path": "src/previous.rs",
+        "new_path": "src/renamed.rs",
+        "a_mode": "100644",
+        "b_mode": "100644",
+        "new_file": false,
+        "deleted_file": false,
+        "renamed_file": true,
+        "binary": false,
+        "too_large": false,
+        "additions": 2,
+        "deletions": 1
+      },
+      "content": {
+        "text": [
+          {
+            "type": "match",
+            "line_content": "@@ -1,2 +1,3 @@",
+            "old_line": "...",
+            "new_line": "..."
+          },
+          {
+            "line_content": "-// old title",
+            "type": "old",
+            "old_line": {
+              "line_num": 1
+            },
+            "new_line": {
+              "line_num": ""
+            }
+          },
+          {
+            "line_content": "+// new title",
+            "type": "new",
+            "old_line": {
+              "line_num": ""
+            },
+            "new_line": {
+              "line_num": "1"
+            }
+          },
+          {
+            "line_content": "+// another title",
+            "type": "new",
+            "old_line": {
+              "line_num": ""
+            },
+            "new_line": {
+              "line_num": "2"
+            }
+          },
+          {
+            "line_content": " fn renamed() {}",
+            "type": "context",
+            "old_line": {
+              "line_num": 2
+            },
+            "new_line": {
+              "line_num": "3"
+            }
+          }
+        ]
+      }
+    }
+  ]
+}

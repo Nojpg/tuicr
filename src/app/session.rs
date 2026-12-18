@@ -224,6 +224,13 @@ impl App {
     }
 
     pub fn save_current_session_merging_external(&mut self) -> Result<PathBuf> {
+        self.save_current_session_with(|_| {})
+    }
+
+    pub(super) fn save_current_session_with(
+        &mut self,
+        update: impl FnOnce(&mut ReviewSession),
+    ) -> Result<PathBuf> {
         let identity = self.session.clone();
         let cached = self.session_path.clone();
         let current = self.session.clone();
@@ -236,6 +243,7 @@ impl App {
                 if let Some(latest) = persisted.as_ref() {
                     Self::merge_external_session_changes(&mut merged, &base, latest);
                 }
+                update(&mut merged);
                 merged.updated_at = Utc::now();
                 Ok((merged, ()))
             },
@@ -417,6 +425,7 @@ impl App {
             || self.pr_submit_rx.is_some()
             || self.pr_draft_delete_rx.is_some()
             || self.pr_draft_state_rx.is_some()
+            || self.gitcode_thread_write.is_some()
     }
 
     /// Merge external edits to the persisted session. Returns how many
@@ -483,6 +492,20 @@ impl App {
         latest: &ReviewSession,
     ) -> usize {
         let mut changed = 0;
+        if current
+            .pr_session_key
+            .as_ref()
+            .zip(latest.pr_session_key.as_ref())
+            .is_some_and(|(current_key, latest_key)| {
+                current_key.repository.kind.requires_guarded_submission()
+                    && current_key.head_sha == latest_key.head_sha
+                    && crate::slug::same_pr_identity(current_key, latest_key)
+            })
+            && current.gitcode_pending_operation != latest.gitcode_pending_operation
+        {
+            current.gitcode_pending_operation = latest.gitcode_pending_operation.clone();
+            changed += 1;
+        }
 
         for (path, latest_review) in &latest.files {
             if !current.files.contains_key(path) {
@@ -541,6 +564,17 @@ impl App {
         let latest_comments = Self::collect_stored_comments(latest);
 
         for (id, latest_comment) in &latest_comments {
+            if latest
+                .pr_session_key
+                .as_ref()
+                .is_some_and(|key| key.repository.kind.requires_guarded_submission())
+                && (latest_comment.comment.is_locked() || latest.gitcode_comment_pending(id))
+                && current_comments.get(id) != Some(latest_comment)
+            {
+                Self::upsert_stored_comment(current, latest_comment.clone());
+                changed += 1;
+                continue;
+            }
             match base_comments.get(id) {
                 None => {
                     if !current_comments.contains_key(id) {
@@ -589,7 +623,9 @@ impl App {
                 .sum::<usize>()
     }
 
-    fn collect_stored_comments(session: &ReviewSession) -> HashMap<String, StoredComment> {
+    pub(super) fn collect_stored_comments(
+        session: &ReviewSession,
+    ) -> HashMap<String, StoredComment> {
         let mut comments = HashMap::new();
         for comment in &session.review_comments {
             comments.insert(
@@ -960,15 +996,19 @@ impl App {
             let path = DiffFile::commit_message_path(&commit.short_oid);
             if let Some(review) = previous.files.get(&path) {
                 let mut carried = review.clone();
-                carried.file_comments.retain(|comment| !comment.is_locked());
-                carried.line_comments = Self::line_draft_comments_carried_forward(review);
+                carried.file_comments.retain(|comment| {
+                    !comment.is_locked() && !previous.gitcode_comment_pending(&comment.id)
+                });
+                carried.line_comments = Self::line_draft_comments_carried_forward(review, previous);
                 files.insert(path, carried);
             }
         }
         let review_comments = previous
             .review_comments
             .iter()
-            .filter(|comment| !comment.is_locked())
+            .filter(|comment| {
+                !comment.is_locked() && !previous.gitcode_comment_pending(&comment.id)
+            })
             .cloned()
             .collect();
 
@@ -1008,10 +1048,12 @@ impl App {
                 previous_review
                     .file_comments
                     .iter()
-                    .filter(|comment| !comment.is_locked())
+                    .filter(|comment| {
+                        !comment.is_locked() && !previous.gitcode_comment_pending(&comment.id)
+                    })
                     .cloned()
                     .collect(),
-                Self::line_draft_comments_carried_forward(previous_review),
+                Self::line_draft_comments_carried_forward(previous_review, previous),
             )
         } else {
             (review.file_comments, review.line_comments)
@@ -1032,6 +1074,7 @@ impl App {
 
     fn line_draft_comments_carried_forward(
         previous_review: &FileReview,
+        previous: &ReviewSession,
     ) -> HashMap<u32, Vec<Comment>> {
         previous_review
             .line_comments
@@ -1039,7 +1082,9 @@ impl App {
             .filter_map(|(line, comments)| {
                 let drafts: Vec<_> = comments
                     .iter()
-                    .filter(|comment| !comment.is_locked())
+                    .filter(|comment| {
+                        !comment.is_locked() && !previous.gitcode_comment_pending(&comment.id)
+                    })
                     .cloned()
                     .collect();
                 (!drafts.is_empty()).then_some((*line, drafts))

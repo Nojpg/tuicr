@@ -378,6 +378,8 @@ fn handle_mode_independent_action(app: &mut App, invocation: &Invocation) -> boo
         Action::OpenCommits => open_target_selector(app, TargetTab::Local),
         Action::OpenPullRequests => open_target_selector(app, TargetTab::PullRequests),
         Action::OpenSessions => open_target_selector(app, TargetTab::Sessions),
+        Action::ReplyThread => app.begin_gitcode_thread(Some("")),
+        Action::ResolveThread => app.begin_gitcode_thread(None),
         Action::SubmitPicker => app.start_submit_action_picker(),
         Action::SubmitComment => app.start_submit(SubmitEvent::Comment),
         Action::SubmitApprove => app.start_submit(SubmitEvent::Approve),
@@ -1252,6 +1254,10 @@ pub fn handle_command_action(app: &mut App, action: Action) {
                     app.apply_theme(name);
                 }
                 Some(ParsedCommand::File(path)) => handle_export_to_file(app, path),
+                Some(ParsedCommand::Reply(body)) => app.begin_gitcode_thread(Some(body)),
+                Some(ParsedCommand::ResolveGitCodeSubmit { assume_posted }) => {
+                    app.resolve_gitcode_submit(assume_posted);
+                }
                 None => app.set_message(format!("Unknown command: {cmd}")),
             }
         }
@@ -1266,11 +1272,31 @@ enum ParsedCommand<'a> {
     Run(Invocation),
     /// `:theme <name>`.
     Theme(&'a str),
+    Reply(&'a str),
     /// `:file <path>`. The path is empty for a bare `:file`.
     File(&'a str),
+    ResolveGitCodeSubmit {
+        assume_posted: bool,
+    },
 }
 
 fn parse_command(cmd: &str) -> Option<ParsedCommand<'_>> {
+    match cmd {
+        "submit assume-posted" => {
+            return Some(ParsedCommand::ResolveGitCodeSubmit {
+                assume_posted: true,
+            });
+        }
+        "submit retry-pending" => {
+            return Some(ParsedCommand::ResolveGitCodeSubmit {
+                assume_posted: false,
+            });
+        }
+        _ => {}
+    }
+    if let Some(body) = cmd.strip_prefix("reply ") {
+        return Some(ParsedCommand::Reply(body.trim()));
+    }
     if let Some(action) = Action::from_command(cmd) {
         return Some(ParsedCommand::Run(action.into()));
     }
@@ -1713,6 +1739,7 @@ pub fn handle_confirm_action(app: &mut App, action: Action) {
         app.pending_confirm,
         Some(
             app::ConfirmAction::DeleteSession
+                | app::ConfirmAction::GitCodeThread
                 | app::ConfirmAction::DeleteRemoteDraft
                 | app::ConfirmAction::MarkReady
                 | app::ConfirmAction::MarkDraft
@@ -1720,6 +1747,9 @@ pub fn handle_confirm_action(app: &mut App, action: Action) {
     );
     match action {
         Action::ConfirmYes => {
+            if app.pending_confirm == Some(app::ConfirmAction::GitCodeThread) {
+                app.confirm_gitcode_thread();
+            }
             if let Some(app::ConfirmAction::DeleteSession) = app.pending_confirm {
                 app.sessions_tab_delete_selected();
             }
@@ -2452,7 +2482,10 @@ mod command_tests {
     fn runs(cmd: &str) -> Option<Invocation> {
         match parse_command(cmd)? {
             ParsedCommand::Run(invocation) => Some(invocation),
-            ParsedCommand::Theme(_) | ParsedCommand::File(_) => None,
+            ParsedCommand::Theme(_)
+            | ParsedCommand::Reply(_)
+            | ParsedCommand::File(_)
+            | ParsedCommand::ResolveGitCodeSubmit { .. } => None,
         }
     }
 

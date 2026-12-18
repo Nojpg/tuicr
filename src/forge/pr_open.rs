@@ -17,8 +17,8 @@ use std::path::{Path, PathBuf};
 use crate::error::{Result, TuicrError};
 use crate::forge::join;
 use crate::forge::traits::{
-    ForgeBackend, PrSessionKey, PullRequestCommit, PullRequestDetails, PullRequestInfo,
-    PullRequestReviewMetadata, PullRequestTarget,
+    ForgeBackend, ForgeRepository, PrSessionKey, PullRequestCommit, PullRequestDetails,
+    PullRequestInfo, PullRequestReviewMetadata, PullRequestTarget,
 };
 use crate::model::{DiffFile, FilePatch, ReviewSession, SessionDiffSource};
 use crate::tuicrignore;
@@ -40,6 +40,8 @@ pub struct OpenedPullRequest {
     pub review_metadata: PullRequestReviewMetadata,
     /// Extended PR metadata for the description panel.
     pub pr_info: PullRequestInfo,
+    /// Source repository for revision reads when the backend reports one.
+    pub source_repository: Option<ForgeRepository>,
 }
 
 /// Send-safe data fetched before the main thread materializes diff hunks.
@@ -51,6 +53,29 @@ pub type PrFetchData = (
     PullRequestInfo,
 );
 
+/// PR data and the source repository captured in the same fetch.
+#[derive(Debug)]
+pub struct PrFetchSnapshot {
+    pub data: PrFetchData,
+    pub source_repository: Option<ForgeRepository>,
+}
+
+impl PrFetchSnapshot {
+    pub(crate) fn prepare(self, local_checkout: Option<&Path>) -> Result<OpenedPullRequest> {
+        let (details, patches, commits, review_metadata, pr_info) = self.data;
+        let mut opened = prepare_open_pr(
+            details,
+            patches,
+            commits,
+            review_metadata,
+            pr_info,
+            local_checkout,
+        )?;
+        opened.source_repository = self.source_repository;
+        Ok(opened)
+    }
+}
+
 /// Open a PR target through a forge backend and prepare review state.
 ///
 /// `local_checkout` is optional: when provided, `.tuicrignore` rules at the
@@ -61,15 +86,7 @@ pub fn open_pull_request(
     target: PullRequestTarget,
     local_checkout: Option<&Path>,
 ) -> Result<OpenedPullRequest> {
-    let (details, patches, commits, review_metadata, pr_info) = fetch_pr_data(backend, target)?;
-    prepare_open_pr(
-        details,
-        patches,
-        commits,
-        review_metadata,
-        pr_info,
-        local_checkout,
-    )
+    fetch_pr_snapshot(backend, target)?.prepare(local_checkout)
 }
 
 /// Network-only half of the PR open path: fetch PR metadata, structured file
@@ -93,11 +110,30 @@ pub fn fetch_pr_data(
     backend: &(dyn ForgeBackend + Sync),
     target: PullRequestTarget,
 ) -> Result<PrFetchData> {
+    Ok(fetch_pr_snapshot(backend, target)?.data)
+}
+
+pub(crate) fn fetch_pr_snapshot(
+    backend: &(dyn ForgeBackend + Sync),
+    target: PullRequestTarget,
+) -> Result<PrFetchSnapshot> {
     for _ in 0..2 {
-        let data = fetch_pr_data_once(backend, target.clone())?;
-        let current = backend.get_pull_request_info(target.clone())?;
-        if current.details.head_sha == data.0.head_sha {
-            return Ok(data);
+        let attempt = fetch_pr_data_once(backend, target.clone()).and_then(|snapshot| {
+            let (current, source_repository) =
+                backend.get_pull_request_info_with_source(target.clone())?;
+            let before = &snapshot.data.0;
+            let after = &current.details;
+            let stable = before.head_sha == after.head_sha
+                && snapshot.source_repository == source_repository
+                && (before.repository.kind != super::traits::ForgeKind::GitCode
+                    || (before.base_sha == after.base_sha
+                        && before.diff_start_sha == after.diff_start_sha));
+            Ok(stable.then_some(snapshot))
+        });
+        match attempt {
+            Ok(Some(data)) => return Ok(data),
+            Ok(None) | Err(TuicrError::GitCodeSnapshotChanged) => continue,
+            Err(error) => return Err(error),
         }
     }
     Err(TuicrError::Forge(format!(
@@ -109,8 +145,8 @@ pub fn fetch_pr_data(
 fn fetch_pr_data_once(
     backend: &(dyn ForgeBackend + Sync),
     target: PullRequestTarget,
-) -> Result<PrFetchData> {
-    let mut pr_info = backend.get_pull_request_info(target)?;
+) -> Result<PrFetchSnapshot> {
+    let (mut pr_info, source_repository) = backend.get_pull_request_info_with_source(target)?;
     // Pin `base_sha` to the commit the displayed patch is actually taken
     // from before anything downstream reads it. Everything that resolves the
     // old side of the diff — editor snapshots, context expansion, the
@@ -134,7 +170,10 @@ fn fetch_pr_data_once(
     // silently showing zero commits would misrepresent the PR.
     let commits = best_effort(commits)?;
     let review_metadata = best_effort(review_metadata)?;
-    Ok((details, patches, commits, review_metadata, pr_info))
+    Ok(PrFetchSnapshot {
+        data: (details, patches, commits, review_metadata, pr_info),
+        source_repository,
+    })
 }
 
 fn best_effort<T: Default>(result: Result<T>) -> Result<T> {
@@ -193,6 +232,7 @@ pub fn prepare_open_pr(
         commits,
         review_metadata,
         pr_info,
+        source_repository: None,
     })
 }
 
@@ -274,8 +314,10 @@ mod tests {
         /// rather than the merge base the patch is taken from. `None` models
         /// a backend that already reports the merge base (GitLab).
         diff_base_sha: Option<String>,
-        /// Head SHAs returned by successive metadata reads (last one repeats).
+        /// Values returned by successive metadata reads, popped in reverse order.
+        starts: Mutex<Vec<String>>,
         heads: Mutex<Vec<String>>,
+        sources: Mutex<Vec<ForgeRepository>>,
     }
 
     impl StaticBackend {
@@ -285,7 +327,9 @@ mod tests {
                 patch: patch.to_string(),
                 calls: Mutex::new(Vec::new()),
                 diff_base_sha: None,
+                starts: Mutex::new(Vec::new()),
                 heads: Mutex::new(Vec::new()),
+                sources: Mutex::new(Vec::new()),
             }
         }
 
@@ -312,11 +356,21 @@ mod tests {
         fn get_pull_request(&self, _target: PullRequestTarget) -> Result<PullRequestDetails> {
             self.calls.lock().unwrap().push("get_pull_request");
             let mut details = self.details.clone();
+            if let Some(start) = self.starts.lock().unwrap().pop() {
+                details.diff_start_sha = Some(start);
+            }
             let mut heads = self.heads.lock().unwrap();
             if let Some(head) = heads.pop() {
                 details.head_sha = head;
             }
             Ok(details)
+        }
+        fn get_pull_request_info_with_source(
+            &self,
+            target: PullRequestTarget,
+        ) -> Result<(PullRequestInfo, Option<ForgeRepository>)> {
+            let info = self.get_pull_request_info(target)?;
+            Ok((info, self.sources.lock().unwrap().pop()))
         }
         fn get_pull_request_diff(&self, _pr: &PullRequestDetails) -> Result<Vec<FilePatch>> {
             self.calls.lock().unwrap().push("get_pull_request_diff");
@@ -401,6 +455,58 @@ index 1111111..2222222 100644
                 "get_pull_request_diff",
                 "get_pull_request"
             ],
+        );
+    }
+
+    #[test]
+    fn gitcode_retries_target_tip_drift_with_unchanged_head_and_base() {
+        let mut pr = details();
+        pr.repository = ForgeRepository::gitcode("gitcode.com", "octo", "demo");
+        pr.diff_start_sha = Some("new".into());
+        let backend = StaticBackend::new(pr, SIMPLE_PATCH);
+        backend.starts.lock().unwrap().push("old".into());
+        let (snapshot, ..) = fetch_pr_data(&backend, target()).unwrap();
+        assert_eq!(snapshot.diff_start_sha.as_deref(), Some("new"));
+        assert_eq!(
+            backend
+                .calls
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|c| **c == "get_pull_request_diff")
+                .count(),
+            2
+        );
+    }
+
+    #[test]
+    fn gitcode_pins_fork_after_source_change_during_open() {
+        let mut pr = details();
+        let target_repo = ForgeRepository::gitcode("gitcode.com", "octo", "demo");
+        let old_fork = ForgeRepository::gitcode("gitcode.com", "old-fork", "demo");
+        let new_fork = ForgeRepository::gitcode("gitcode.com", "new-fork", "demo");
+        pr.repository = target_repo.clone();
+        let target = PullRequestTarget::with_repository(target_repo.clone(), pr.number, "125");
+        let backend = StaticBackend::new(pr, SIMPLE_PATCH);
+        *backend.sources.lock().unwrap() = vec![
+            new_fork.clone(),
+            new_fork.clone(),
+            new_fork.clone(),
+            old_fork,
+        ];
+
+        let opened = open_pull_request(&backend, target, None).unwrap();
+        assert_eq!(opened.source_repository.as_ref(), Some(&new_fork));
+        assert_eq!(opened.key.repository, target_repo);
+        assert_eq!(
+            backend
+                .calls
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|&&call| call == "get_pull_request_diff")
+                .count(),
+            2
         );
     }
 

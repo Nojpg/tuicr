@@ -134,3 +134,18 @@ fn should_handle_empty_content() {
     assert_eq!(empty.total_lines(), 0);
     assert_eq!(empty.max_scroll_offset(), 0);
 }
+
+#[test]
+fn gitcode_counts_are_discarded_when_replacing_the_diff() {
+    let mut app = app_with_diff_lines(8);
+    let (tx, rx) = std::sync::mpsc::channel();
+    app.gitcode_counts = Some(rx);
+    tx.send(vec![(0, 40)]).unwrap();
+    app.poll_gitcode_counts();
+    assert_eq!(app.file_line_count_cache.get(&0), Some(&40));
+    tx.send(vec![(0, 80)]).unwrap();
+    app.clear_expanded_gaps();
+    app.poll_gitcode_counts();
+    assert!(app.file_line_count_cache.is_empty());
+    assert!(tx.send(vec![(0, 90)]).is_err());
+}

@@ -642,6 +642,19 @@ fn render_target_selector_footer(frame: &mut Frame, app: &App, area: Rect) {
                     format!("{keys} · :q quit")
                 }
             }
+            TargetTab::PullRequests
+                if app
+                    .pr_tab
+                    .repository()
+                    .is_some_and(|r| r.kind.pr_list_scopes().len() == 1) =>
+            {
+                hints(&[
+                    (&down_up, "navigate"),
+                    (&[Action::Select], "open"),
+                    (&[Action::EnterSearchMode], "filter"),
+                    (&[Action::ExitMode], "back"),
+                ])
+            }
             TargetTab::PullRequests => {
                 // Name the scope the key switches to next, which depends on
                 // the scopes the forge supports.

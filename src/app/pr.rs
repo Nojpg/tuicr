@@ -1,6 +1,19 @@
 use super::*;
+use crate::forge::pr_open::{PrFetchSnapshot, fetch_pr_snapshot};
 
 impl App {
+    /// GitCode reports cumulative line coordinates only. Do not attach them
+    /// to unrelated lines in a selected range.
+    pub(crate) fn inline_thread_visibility(
+        &self,
+    ) -> crate::forge::remote_comments::PrCommentsVisibility {
+        if self.displayed_gitcode_range.is_some() {
+            crate::forge::remote_comments::PrCommentsVisibility::Hide
+        } else {
+            self.session.remote_comments_visibility
+        }
+    }
+
     /// Shared tail of every PR path that assigns `diff_files`: place (or drop)
     /// the commit-message pseudo-file, then sort, expand and re-annotate.
     ///
@@ -32,6 +45,7 @@ impl App {
             commits,
             review_metadata,
             pr_info,
+            source_repository,
         } = opened;
 
         // Save the current session before transitioning so local-mode work
@@ -72,6 +86,7 @@ impl App {
         // Results fetched for the previous PR must not land in this one.
         self.pr_reload_state = None;
         self.pr_reload_rx = None;
+        self.displayed_gitcode_range = None;
         self.pr_range_reload_state = None;
         self.pr_range_reload_rx = None;
         // Latest known remote head — equal to the session head at open time;
@@ -94,6 +109,7 @@ impl App {
         self.saved_inline_selection = None;
         self.reset_diff_state();
         self.pr_info = Some(pr_info);
+        self.pr_source_repository = source_repository;
 
         // PR mode populates the inline selector with the PR's commits when
         // there are at least two. Single-commit PRs hide the selector to
@@ -110,9 +126,7 @@ impl App {
         self.rebuild_pr_diff_view(!preserve_hunks);
 
         if let Some(reason) = read_only_reason {
-            self.set_warning(format!(
-                "This PR is {reason} — only :submit comment is allowed"
-            ));
+            self.set_warning(pr_read_only_message(reason, details.repository.kind));
         } else if let Some(message) = since_last_review_message {
             self.set_message(message);
         }
@@ -186,12 +200,14 @@ impl App {
         }
         self.parked_vcs = None;
         self.pr_info = None;
+        self.pr_source_repository = None;
         self.forge_review_threads = Vec::new();
         self.forge_review_summaries = Vec::new();
         self.forge_review_threads_loading = false;
         self.pr_threads_rx = None;
         self.pr_reload_state = None;
         self.pr_reload_rx = None;
+        self.displayed_gitcode_range = None;
         self.pr_range_reload_state = None;
         self.pr_range_reload_rx = None;
         self.current_pr_head = None;
@@ -400,6 +416,7 @@ impl App {
             return;
         };
         // A late subset result must not overwrite the all-commits view.
+        self.displayed_gitcode_range = None;
         self.pr_range_reload_state = None;
         self.pr_range_reload_rx = None;
         let anchor = self.capture_pr_cursor_anchor();
@@ -417,6 +434,9 @@ impl App {
     /// toggle invalidates the previous request).
     pub fn spawn_pr_range_reload(&mut self) {
         let DiffSource::PullRequest(current) = self.diff_source.clone() else {
+            return;
+        };
+        let Some(details) = self.open_pr_details() else {
             return;
         };
         let Some((start_sha, end_sha)) = self.pr_range_sha_pair() else {
@@ -450,37 +470,20 @@ impl App {
         self.pr_range_reload_rx = Some(rx);
 
         let repository = current.key.repository.clone();
-        let pr_number = current.key.number;
-        let head_sha = current.key.head_sha.clone();
-        let base_sha = current.base_sha.clone();
+        let source_repository = self.pr_source_repository.clone();
         let forge_options = self.forge_backend_options;
         std::thread::spawn(move || {
             let backend =
                 crate::forge::create_forge_backend(&repository, local_checkout, forge_options);
-            let details = crate::forge::traits::PullRequestDetails {
-                repository: repository.clone(),
-                number: pr_number,
-                title: String::new(),
-                url: String::new(),
-                state: "OPEN".to_string(),
-                is_draft: false,
-                author: None,
-                head_ref_name: String::new(),
-                base_ref_name: String::new(),
-                head_sha,
-                base_sha,
-                body: String::new(),
-                updated_at: None,
-                closed: false,
-                merged_at: None,
-                diff_start_sha: None,
-            };
-            let outcome = backend
-                .get_pull_request_commit_range_diff(&details, &start_sha, &end_sha)
-                .map_err(|e| e.to_string());
+            let outcome = backend.get_pull_request_commit_range_diff_with_source(
+                &details,
+                &start_sha,
+                &end_sha,
+                source_repository,
+            );
             let _ = tx.send(PrRangeReloadEvent::Done {
                 request,
-                result: outcome,
+                result: outcome.map_err(|e| e.to_string()),
             });
         });
     }
@@ -521,15 +524,17 @@ impl App {
         // The stored request also knows which folders to leave collapsed.
         let request = in_flight.unwrap_or(request);
 
-        match result {
-            Ok(patches) => {
-                if let Err(e) = self.finish_pr_range_reload(&request, patches) {
-                    self.set_error(format!("Range diff failed: {e}"));
-                }
+        if let Err(error) = result.and_then(|patches| {
+            self.finish_pr_range_reload(&request, patches)
+                .map_err(|e| e.to_string())
+        }) {
+            if request.repository.kind.uses_pinned_pr_diff() {
+                self.commit_selection_range =
+                    self.pr_commits.len().checked_sub(1).map(|last| (0, last));
+                self.apply_cached_full_pr_diff();
+                self.persist_pr_commit_selection_range();
             }
-            Err(e) => {
-                self.set_error(format!("Range diff failed: {e}"));
-            }
+            self.set_error(format!("Range diff failed: {error}"));
         }
     }
 
@@ -556,6 +561,10 @@ impl App {
             Err(e) => return Err(e),
         };
 
+        if request.repository.kind.uses_pinned_pr_diff() {
+            self.displayed_gitcode_range =
+                Some((request.start_sha.clone(), request.end_sha.clone()));
+        }
         self.diff_files = parsed;
         self.clear_expanded_gaps();
         // Range diffs can hide hunks that are still reviewed in the broader
@@ -575,7 +584,6 @@ impl App {
     /// on a background thread. Returns immediately. The result is
     /// applied later in `poll_pr_reload_events`.
     pub fn spawn_pr_reload(&mut self) -> Result<()> {
-        use crate::forge::pr_open::fetch_pr_data;
         use crate::forge::traits::PullRequestTarget;
 
         let DiffSource::PullRequest(current) = self.diff_source.clone() else {
@@ -621,7 +629,7 @@ impl App {
                 crate::forge::create_forge_backend(&repository, local_checkout, forge_options);
             let target =
                 PullRequestTarget::with_repository(repository, pr_number, pr_number.to_string());
-            let outcome = fetch_pr_data(backend.as_ref(), target).map_err(|e| e.to_string());
+            let outcome = fetch_pr_snapshot(backend.as_ref(), target).map_err(|e| e.to_string());
             let _ = tx.send(PrReloadEvent::Done {
                 request,
                 result: outcome,
@@ -652,15 +660,8 @@ impl App {
             return;
         }
         match result {
-            Ok((details, patches, commits, review_metadata, pr_info)) => {
-                if let Err(e) = self.finish_pr_reload(
-                    details,
-                    patches,
-                    commits,
-                    review_metadata,
-                    pr_info,
-                    &request,
-                ) {
+            Ok(snapshot) => {
+                if let Err(e) = self.finish_pr_reload(snapshot, &request) {
                     self.set_error(format!("Reload failed: {e}"));
                 }
             }
@@ -672,27 +673,14 @@ impl App {
 
     pub(in crate::app) fn finish_pr_reload(
         &mut self,
-        details: crate::forge::traits::PullRequestDetails,
-        patches: Vec<crate::model::FilePatch>,
-        commits: Vec<crate::forge::traits::PullRequestCommit>,
-        review_metadata: crate::forge::traits::PullRequestReviewMetadata,
-        pr_info: crate::forge::traits::PullRequestInfo,
+        snapshot: PrFetchSnapshot,
         request: &PrReloadRequest,
     ) -> Result<()> {
-        use crate::forge::pr_open::prepare_open_pr;
-
         let local_checkout = self
             .forge_backend
             .as_deref()
             .and_then(|backend| backend.local_checkout_path());
-        let opened = prepare_open_pr(
-            details,
-            patches,
-            commits,
-            review_metadata,
-            pr_info,
-            local_checkout.as_deref(),
-        )?;
+        let opened = snapshot.prepare(local_checkout.as_deref())?;
 
         let head_changed = opened.details.head_sha != request.head_sha;
         if head_changed {
@@ -744,6 +732,7 @@ impl App {
         commits: Vec<crate::forge::traits::PullRequestCommit>,
     ) {
         // A late result for the old base or membership must not land.
+        self.displayed_gitcode_range = None;
         self.pr_range_reload_state = None;
         self.pr_range_reload_rx = None;
         self.diff_files = diff_files;
@@ -789,15 +778,23 @@ impl App {
         // An empty incoming list means membership is unknown (a degraded fetch,
         // gotcha F7 in docs/FORGES.md), never "commits removed", so it only skips the membership
         // comparison; a changed base still counts.
-        let identity_changed = matches!(
-            &self.diff_source,
-            DiffSource::PullRequest(pr) if pr.base_sha != opened.details.base_sha
-        ) || (!opened.commits.is_empty()
-            && !opened
-                .commits
-                .iter()
-                .map(|c| &c.oid)
-                .eq(self.pr_commits.iter().map(|c| &c.oid)));
+        let gitcode_changed = opened.details.repository.kind.uses_pinned_pr_diff()
+            && self
+                .pr_info
+                .as_ref()
+                .is_some_and(|info| info.details.diff_start_sha != opened.details.diff_start_sha);
+        let identity_changed = gitcode_changed
+            || self.pr_source_repository != opened.source_repository
+            || matches!(
+                &self.diff_source,
+                DiffSource::PullRequest(pr) if pr.base_sha != opened.details.base_sha
+            )
+            || (!opened.commits.is_empty()
+                && !opened
+                    .commits
+                    .iter()
+                    .map(|c| &c.oid)
+                    .eq(self.pr_commits.iter().map(|c| &c.oid)));
         self.set_pr_last_reviewed_commit_from_metadata(&opened.commits, &opened.review_metadata);
         let collapsed = self.unchanged_collapsed_dirs(&opened.diff_files);
         // Keep the active base in sync even when the head has not changed.
@@ -805,6 +802,7 @@ impl App {
             pr.base_sha = opened.details.base_sha.clone();
         }
         self.pr_info = Some(opened.pr_info);
+        self.pr_source_repository = opened.source_repository;
         if identity_changed {
             self.reset_pr_selection_to_cumulative(opened.diff_files, opened.commits);
         } else if Self::is_strict_commit_selection(
@@ -1167,7 +1165,6 @@ impl App {
     /// drained in `poll_pr_open_events` where parsing happens and PR mode
     /// is entered.
     fn spawn_pr_open(&mut self, repository: &crate::forge::traits::ForgeRepository, number: u64) {
-        use crate::forge::pr_open::fetch_pr_data;
         use crate::forge::traits::PullRequestTarget;
 
         let request = PrOpenRequest {
@@ -1197,7 +1194,7 @@ impl App {
                 crate::forge::create_forge_backend(&summary_repo, local_checkout, forge_options);
             let target =
                 PullRequestTarget::with_repository(summary_repo, pr_number, pr_number.to_string());
-            let outcome = fetch_pr_data(backend.as_ref(), target).map_err(|e| e.to_string());
+            let outcome = fetch_pr_snapshot(backend.as_ref(), target).map_err(|e| e.to_string());
             let _ = tx.send(PrOpenEvent::Done {
                 request,
                 result: outcome,
@@ -1233,15 +1230,8 @@ impl App {
                     return;
                 }
                 match result {
-                    Ok((details, patches, commits, review_metadata, pr_info)) => {
-                        if let Err(e) = self.finish_pr_open(
-                            details,
-                            patches,
-                            commits,
-                            review_metadata,
-                            pr_info,
-                            &request,
-                        ) {
+                    Ok(snapshot) => {
+                        if let Err(e) = self.finish_pr_open(snapshot, &request) {
                             self.set_error(format!(
                                 "Failed to open PR #{}: {}",
                                 request.pr_number, e
@@ -1260,26 +1250,10 @@ impl App {
     /// session, and enter PR diff mode. Mirrors what the previous synchronous
     /// `open_pr_with_backend` did, but the network fetch has already
     /// happened on the background thread.
-    fn finish_pr_open(
-        &mut self,
-        details: crate::forge::traits::PullRequestDetails,
-        patches: Vec<crate::model::FilePatch>,
-        commits: Vec<crate::forge::traits::PullRequestCommit>,
-        review_metadata: crate::forge::traits::PullRequestReviewMetadata,
-        pr_info: crate::forge::traits::PullRequestInfo,
-        request: &PrOpenRequest,
-    ) -> Result<()> {
-        use crate::forge::pr_open::prepare_open_pr;
-
+    fn finish_pr_open(&mut self, snapshot: PrFetchSnapshot, request: &PrOpenRequest) -> Result<()> {
         let local_checkout = self.local_checkout_for(&request.repository);
-        let mut opened = prepare_open_pr(
-            details.clone(),
-            patches,
-            commits,
-            review_metadata,
-            pr_info,
-            local_checkout.as_deref(),
-        )?;
+        let mut opened = snapshot.prepare(local_checkout.as_deref())?;
+        let details = opened.details.clone();
         self.seed_configured_visibility(&mut opened.session);
         let opened = Self::opened_pr_with_persisted_session(opened)?;
         let backend = crate::forge::create_forge_backend(
@@ -1310,6 +1284,7 @@ impl App {
         details: &crate::forge::traits::PullRequestDetails,
         local_checkout: Option<std::path::PathBuf>,
     ) {
+        self.maybe_recover_gitcode_submit();
         self.forge_review_threads.clear();
         self.forge_review_threads_loading = true;
 
@@ -1321,6 +1296,21 @@ impl App {
         let pr_number = details.number;
         let head_sha = details.head_sha.clone();
         let forge_options = self.forge_backend_options;
+        let confirmed_gitcode_ids = if repository.kind.requires_guarded_submission() {
+            self.session
+                .review_comments
+                .iter()
+                .chain(self.session.files.values().flat_map(|file| {
+                    file.file_comments
+                        .iter()
+                        .chain(file.line_comments.values().flatten())
+                }))
+                .filter(|comment| comment.is_locked())
+                .filter_map(|comment| comment.remote_comment_id.clone())
+                .collect()
+        } else {
+            HashSet::new()
+        };
 
         std::thread::spawn(move || {
             let backend =
@@ -1335,6 +1325,7 @@ impl App {
                 repository,
                 pr_number,
                 head_sha,
+                confirmed_gitcode_ids,
                 threads,
                 summaries,
             });
@@ -1360,6 +1351,7 @@ impl App {
                 repository,
                 pr_number,
                 head_sha,
+                confirmed_gitcode_ids,
                 threads,
                 summaries,
             } => {
@@ -1411,8 +1403,16 @@ impl App {
                     }
                 }
                 if !had_error {
-                    self.prune_locked_comments();
-                    let _ = self.save_current_session_merging_external();
+                    if repository.kind.requires_guarded_submission() {
+                        if let Err(e) = self.save_gitcode_thread_refresh(confirmed_gitcode_ids) {
+                            self.set_warning(format!(
+                                "Could not update the saved GitCode review: {e}"
+                            ));
+                        }
+                    } else {
+                        self.prune_locked_comments();
+                        let _ = self.save_current_session_merging_external();
+                    }
                 }
                 self.rebuild_annotations();
                 if threads_loaded {
@@ -1501,6 +1501,12 @@ impl App {
     /// The open PR's details as far as a backend call needs them, rebuilt from
     /// the diff source. `None` outside PR mode.
     fn open_pr_details(&self) -> Option<crate::forge::traits::PullRequestDetails> {
+        if self
+            .forge_kind()
+            .is_some_and(crate::forge::traits::ForgeKind::uses_pinned_pr_diff)
+        {
+            return self.pr_info.as_ref().map(|info| info.details.clone());
+        }
         match &self.diff_source {
             DiffSource::PullRequest(pr) => Some(crate::forge::traits::PullRequestDetails {
                 repository: pr.key.repository.clone(),

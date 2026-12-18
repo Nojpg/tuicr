@@ -561,9 +561,8 @@ impl App {
         }
     }
 
-    /// Find the comment at the current cursor position
-    /// True when the cursor is on a row that belongs to a fetched-from-GitHub
-    /// review thread. Remote threads are read-only in v1; surfaced as a
+    /// True when the cursor is on a row that belongs to a remote
+    /// review thread. Remote comments cannot be edited locally. Exposed as a
     /// distinct condition so the handler can produce a clearer message than
     /// the generic "no comment at cursor".
     pub fn cursor_on_remote_thread(&self) -> bool {
@@ -996,6 +995,7 @@ impl App {
     }
 
     pub fn enter_comment_mode(&mut self, file_level: bool, line: Option<(u32, LineSide)>) {
+        self.gitcode_thread = None;
         // The comment box and the saved comment both render in the file body,
         // so a comment started on a collapsed file's header opens that file.
         if let Some(file_idx) = self
@@ -1019,6 +1019,7 @@ impl App {
     }
 
     pub fn enter_review_comment_mode(&mut self) {
+        self.gitcode_thread = None;
         self.input_mode = InputMode::Comment;
         self.diff_state.scroll_x = 0;
         self.comment_buffer.clear();
@@ -1032,6 +1033,7 @@ impl App {
     }
 
     pub fn exit_comment_mode(&mut self) {
+        self.gitcode_thread = None;
         self.input_mode = InputMode::Normal;
         self.comment_buffer.clear();
         self.comment_cursor = 0;
@@ -1046,15 +1048,17 @@ impl App {
 
     /// True when the comment with this id has already been written to the forge.
     fn comment_is_locked(&self, id: &str) -> bool {
-        self.session
-            .review_comments
-            .iter()
-            .chain(self.session.files.values().flat_map(|f| {
-                f.file_comments
-                    .iter()
-                    .chain(f.line_comments.values().flatten())
-            }))
-            .any(|c| c.id == id && c.is_locked())
+        self.session.gitcode_comment_pending(id)
+            || self
+                .session
+                .review_comments
+                .iter()
+                .chain(self.session.files.values().flat_map(|f| {
+                    f.file_comments
+                        .iter()
+                        .chain(f.line_comments.values().flatten())
+                }))
+                .any(|c| c.id == id && c.is_locked())
     }
 
     pub fn save_comment(&mut self) {
@@ -1065,6 +1069,10 @@ impl App {
 
         let content = self.comment_buffer.trim().to_string();
 
+        if self.gitcode_thread.is_some() {
+            self.preview_gitcode_reply(content);
+            return;
+        }
         let mut message = "Error: Could not save comment".to_string();
         let mut autosave_error = None;
 
@@ -1157,8 +1165,24 @@ impl App {
                 author: self.username.clone(),
                 commit_id,
             };
+            let revision = self.gitcode_draft_revision();
             message = match add_comment_to_session(&mut self.session, request) {
-                Ok(_) => success_message,
+                Ok(comment) => {
+                    if let Some(revision) = revision
+                        && let Some(CommentLocation::Line {
+                            path, line, index, ..
+                        }) = self.session.find_comment_by_id(&comment.id)
+                        && let Some(stored) = self
+                            .session
+                            .files
+                            .get_mut(&path)
+                            .and_then(|file| file.line_comments.get_mut(&line))
+                            .and_then(|comments| comments.get_mut(index))
+                    {
+                        stored.gitcode_revision = Some(Box::new(revision));
+                    }
+                    success_message
+                }
                 Err(e) => format!("Error: Could not save comment: {e}"),
             };
         }

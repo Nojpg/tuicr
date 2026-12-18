@@ -194,6 +194,8 @@ The title shows the selected comment's position and the total (`Comments · 17/3
 | `r` | Toggle file reviewed, saved at once (on the PR description: mark it reviewed and collapse it to one row) |
 | `R` | Toggle hunk reviewed, saved at once |
 | `Space` | Expand / collapse the file under the cursor, independent of reviewed/generated status (diff panel; no effect in single-file view) |
+| `:reply [text]` | Reply to the [GitCode discussion](GITCODE.md#reply-to-an-existing-discussion) under the diff cursor |
+| `:resolve` | Resolve the GitCode inline discussion under the diff cursor |
 | `c` | Add line comment (on a file or hunk header it asks you to move to a diff line; use `C` for a file comment) |
 | `C` | Add file comment |
 | `<leader>c` | Add review comment |
@@ -341,10 +343,14 @@ In command mode,
 | `:commits` (`:targets`) | Select commits to review |
 | `:prs` | Open the review target selector on Pull Requests |
 | `:sessions` (`:reviews`) | Resume a saved review for this checkout |
+| `:reply [text]` | Preview a GitCode thread reply, or open the editor when text is omitted. Confirm with `y` |
+| `:resolve` | Confirm resolution of the selected GitCode inline thread with `y` |
 | `:submit` | Open submit picker (Comment / Approve / Request changes / Draft) |
 | `:submit comment` | Submit a Comment review |
 | `:submit approve` | Submit an Approve review |
 | `:submit request-changes` | Submit a Request-changes review |
+| `:submit assume-posted` | [GitCode](GITCODE.md) only. Mark a pending write as posted after verifying it on the PR |
+| `:submit retry-pending` | [GitCode](GITCODE.md) only. Release an uncertain operation for a later explicit retry |
 | `:submit draft` | Submit a Draft (pending) review |
 | `:ready` | Mark the open draft PR ready for review, after a confirmation (Gerrit: clear work in progress) |
 | `:draft` | Convert the open PR back to a draft, after a confirmation (Gerrit: mark work in progress) |
@@ -416,12 +422,14 @@ it. `Esc` on the picker reverts the preview to whatever theme was active before 
 
 Not every forge supports every event:
 
-| Event | GitHub | GitLab | Gitea/Forgejo | Bitbucket | Azure DevOps | Gerrit |
-|---|---|---|---|---|---|---|
-| `comment` | yes | yes | yes | yes | yes | yes |
-| `approve` | yes | yes | yes | yes | yes (vote +10) | yes (vote +2) |
-| `request-changes` | yes | yes | yes | yes | yes (vote -10) | yes (vote -1) |
-| `draft` | yes | yes | yes | yes | yes (plain comment) | yes |
+| Event | GitHub | GitLab | Gitea/Forgejo | Bitbucket | Azure DevOps | Gerrit | GitCode |
+|---|---|---|---|---|---|---|---|
+| `comment` | yes | yes | yes | yes | yes | yes | yes |
+| `approve` | yes | yes | yes | yes | yes (vote +10) | yes (vote +2) | yes |
+| `request-changes` | yes | yes | yes | yes | yes (vote -10) | yes (vote -1) | no |
+| `draft` | yes | yes | yes | yes | yes (plain comment) | yes | no |
+
+[GitCode](GITCODE.md) publishes one comment per request. [Approval](GITCODE.md#approval) requires confirmation, including when selected in the picker. The vote follows the comments. Check the PR before resolving a pending write with `:submit assume-posted` or `:submit retry-pending`.
 
 Bitbucket `draft` posts pending comments that the author publishes from Bitbucket's own UI.
 Azure DevOps has no pending-review primitive, so `draft` posts as a plain comment with no vote.
@@ -459,7 +467,7 @@ side has emptied. The cursor starts on the first row with something to review, s
 tree still opens the newest commit. Jujutsu and Mercurial list a row only while its side has
 changes.
 
-In the Pull Requests tab, `r` steps through the list scopes the forge supports and
+GitCode currently lists only open PRs and has no scope toggle. In the Pull Requests tab on other forges, `r` steps through the list scopes the forge supports and
 refetches the first page: all open PRs, then PRs requesting your review, then back. On
 GitHub a third scope, `requested (me)`, sits between "requested" and "all": it lists only
 PRs that request your review by name, leaving out requests made to a team you belong to.

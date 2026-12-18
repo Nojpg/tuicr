@@ -85,6 +85,7 @@ pub fn normalized_host(host: &str) -> String {
 /// The forge's public default host, which keeps unqualified slugs.
 pub fn default_host(kind: ForgeKind) -> Option<&'static str> {
     match kind {
+        ForgeKind::GitCode => Some("gitcode.com"),
         ForgeKind::GitHub => Some("github.com"),
         ForgeKind::GitLab => Some("gitlab.com"),
         ForgeKind::Gitea => Some("gitea.com"),
@@ -97,6 +98,7 @@ pub fn default_host(kind: ForgeKind) -> Option<&'static str> {
 /// Short forge code used in slugs (`gh`, `gl`, ...).
 pub fn forge_code(kind: ForgeKind) -> &'static str {
     match kind {
+        ForgeKind::GitCode => "gc",
         ForgeKind::GitHub => "gh",
         ForgeKind::GitLab => "gl",
         ForgeKind::Gitea => "gt",
@@ -246,6 +248,7 @@ impl FromStr for Slug {
         // is alphanumeric/dash.
         if let Some((kind, rest)) = s.split_once(':') {
             let forge = match kind {
+                "gc" => ForgeKind::GitCode,
                 "gh" => ForgeKind::GitHub,
                 "gl" => ForgeKind::GitLab,
                 "gt" => ForgeKind::Gitea,
@@ -719,6 +722,10 @@ mod tests {
             (
                 ForgeRepository::gitlab("gitlab.com", "o", "r"),
                 "gl:o/r/pr/7",
+            ),
+            (
+                ForgeRepository::gitcode("GitCode.COM.", "o", "r"),
+                "gc:o/r/pr/7",
             ),
             (ForgeRepository::gitea("gitea.com", "o", "r"), "gt:o/r/pr/7"),
             (

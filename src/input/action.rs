@@ -220,6 +220,8 @@ pub enum Action {
     /// Sessions tab: delete the session under the cursor, after a confirm.
     SessionsTabDelete,
 
+    ReplyThread,
+    ResolveThread,
     // Submit flow
     /// Open the submit action picker (`:submit`).
     SubmitPicker,
@@ -478,6 +480,8 @@ pub const ACTIONS: &[ActionSpec] = &[
     spec(A::SessionsTabToggleShowEmpty, "toggle-empty-sessions", Ignore, "Show or hide empty sessions"),
     spec(A::SessionsTabDelete, "delete-session", Ignore, "Delete the session under the cursor"),
     // Pull request review
+    spec(A::ReplyThread, "reply-thread", Ignore, "Reply to the GitCode discussion under the cursor").cmd(&["reply"]),
+    spec(A::ResolveThread, "resolve-thread", Ignore, "Resolve the GitCode discussion under the cursor").cmd(&["resolve"]),
     spec(A::SubmitPicker, "submit", Ignore, "Pick a review event to submit (PR mode)").cmd(&["submit"]),
     spec(A::SubmitComment, "submit-comment", Ignore, "Submit a COMMENT review").cmd(&["submit comment"]),
     spec(A::SubmitApprove, "submit-approve", Ignore, "Submit an APPROVE review").cmd(&["submit approve"]),

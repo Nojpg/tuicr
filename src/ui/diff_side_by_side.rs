@@ -1632,7 +1632,7 @@ fn add_remote_threads_to_line(
     lines: &mut Vec<Line>,
 ) -> usize {
     use crate::forge::remote_comments::{PrCommentsVisibility, RemoteCommentSide};
-    let visibility = ctx.app.session.remote_comments_visibility;
+    let visibility = ctx.app.inline_thread_visibility();
     if matches!(visibility, PrCommentsVisibility::Hide) {
         return line_idx;
     }

@@ -21,7 +21,7 @@ def forge_open(
     s: Scenario, url: str, variant: str | None = None, env: dict[str, str] | None = None, **start_kw: Any
 ) -> Tui:
     """Fixture repo whose origin is `url` (the URL picks the fake: github.com -> gh, gitlab.com -> glab,
-    gitea.example.com -> tea, bitbucket.org -> bkt), `tuicr pr 1`, wait for the PR to load.
+    gitea.example.com -> tea, bitbucket.org -> bkt, gitcode.com -> gc), `tuicr pr 1`, wait for the PR to load.
     variant = data/<forge>/<variant>/ overlay (E2E_VARIANT); env: extra child variables."""
     repo = repos.pr_repo(s.dir / "repo", origin=url)
     t = s.start("pr", "1", cwd=repo, env={**({"E2E_VARIANT": variant} if variant else {}), **(env or {})}, **start_kw)

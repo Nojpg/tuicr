@@ -9,6 +9,7 @@ pub mod bitbucket;
 pub mod canonical;
 pub mod context;
 pub mod gerrit;
+pub mod gitcode;
 pub mod gitea;
 pub mod github;
 pub mod gitlab;
@@ -48,6 +49,7 @@ use crate::vcs::VcsBackend;
 /// Runner-free canonical repository lookup: core calls these instead of
 /// constructing a concrete forge CLI runner.
 pub use canonical::{list_repository, pr_target_repository_default};
+pub(crate) use gitcode::GitCodeSubmitProgress;
 
 /// Run two independent forge requests at the same time and return both
 /// results in argument order.
@@ -397,6 +399,9 @@ pub fn detect_azure_repository(repo_root: &Path) -> Option<ForgeRepository> {
 /// literally contain "github") — it would otherwise swallow every Bitbucket,
 /// self-hosted GitLab, Gitea, Azure, and Gerrit remote.
 pub fn parse_any_remote_url(url: &str) -> Option<ForgeRepository> {
+    if gitcode::is_gitcode_remote_host(url) {
+        return gitcode::parse_gitcode_remote_url(url);
+    }
     parse_bitbucket_remote_url(url)
         .or_else(|| parse_gitlab_remote_url(url))
         .or_else(|| parse_azure_remote_url(url))
@@ -425,6 +430,9 @@ pub fn parse_any_remote_url(url: &str) -> Option<ForgeRepository> {
 /// last-two-segments rule would mis-split `gerrit.example.com/platform/frameworks/base`,
 /// and its parser only reads the URL plus one env var.
 pub fn parse_any_remote_url_by_hostname(url: &str) -> Option<ForgeRepository> {
+    if gitcode::is_gitcode_remote_host(url) {
+        return gitcode::parse_gitcode_remote_url(url);
+    }
     parse_gitlab_remote_url_by_hostname(url)
         .or_else(|| parse_azure_remote_url(url))
         .or_else(|| parse_gerrit_remote_url(url))
@@ -461,7 +469,8 @@ pub fn local_checkout_for_repo(root: &Path, target_repo: &ForgeRepository) -> Op
 
 /// Parse a `tuicr pr` target with every forge's parser, first match wins.
 ///
-/// Bitbucket first: its URL shape (`/pull-requests/<n>`) is distinct, and the
+/// GitCode first: it recognizes targets on gitcode.com. Bitbucket's URL shape
+/// (`/pull-requests/<n>`) is distinct, and the
 /// GitHub parser would otherwise claim the host. Gitea next: its `/pulls/<n>`
 /// URL differs from GitHub's singular `/pull/<n>`, but only the Gitea parser
 /// knows which self-hosted hosts are Gitea, and it must see a host-qualified
@@ -470,6 +479,9 @@ pub fn local_checkout_for_repo(root: &Path, target_repo: &ForgeRepository) -> Op
 /// `/-/merge_requests/<n>`, and the Azure (`/pullrequest/<n>`) and Gerrit
 /// (`/c/<project>/+/<n>`) URL shapes fall through last.
 pub fn parse_any_pull_request_target(target: &str) -> Result<PullRequestTarget> {
+    if let Some(target) = gitcode::parse_pull_request_target_gitcode(target) {
+        return Ok(target);
+    }
     parse_pull_request_target_bitbucket(target)
         .or_else(|_| parse_pull_request_target_gitea(target))
         .or_else(|_| parse_pull_request_target(target))
@@ -506,6 +518,7 @@ impl Default for ForgeBackendOptions {
 
 /// Create a forge backend for the given repository.
 /// Routes to the GitHub backend (via `gh`), the GitLab backend (via `glab`),
+/// the GitCode backend (via `gc`),
 /// the Gitea backend (via `tea`), the Bitbucket Cloud backend (via `bkt`),
 /// the Azure DevOps backend (via `az`), or the Gerrit backend (REST, no CLI)
 /// based on `repo.kind`.
@@ -525,6 +538,9 @@ pub fn create_forge_backend(
             GitLabGlabBackend::new(Some(repo.clone()))
                 .with_local_checkout(local_checkout)
                 .with_diff_page_size(options.gitlab_diff_page_size),
+        ),
+        ForgeKind::GitCode => Box::new(
+            gitcode::GitCodeGcBackend::new(Some(repo.clone())).with_local_checkout(local_checkout),
         ),
         ForgeKind::Gitea => Box::new(
             GiteaTeaBackend::new(Some(repo.clone()))

@@ -1,0 +1,53 @@
+[
+  {
+    "status": "modified",
+    "additions": 2,
+    "deletions": 0,
+    "patch": {
+      "old_path": "src/greet.rs",
+      "new_path": "src/greet.rs",
+      "a_mode": "100644",
+      "b_mode": "100644",
+      "new_file": false,
+      "deleted_file": false,
+      "renamed_file": false,
+      "binary": false,
+      "too_large": false,
+      "diff": "@@ -5,2 +5,4 @@\n pub fn greet() {\n+\tprintln!(\"GitCode added greeting\");\n+\tprintln!(\"GitCode added farewell\");\n }\n"
+    }
+  },
+  {
+    "status": "deleted",
+    "additions": 0,
+    "deletions": 2,
+    "patch": {
+      "old_path": "src/legacy.rs",
+      "new_path": "src/legacy.rs",
+      "a_mode": "100644",
+      "b_mode": "0",
+      "new_file": false,
+      "deleted_file": true,
+      "renamed_file": false,
+      "binary": false,
+      "too_large": false,
+      "diff": "@@ -1,2 +0,0 @@\n-// legacy greeting\n-// legacy farewell\n"
+    }
+  },
+  {
+    "status": "renamed",
+    "additions": 2,
+    "deletions": 1,
+    "patch": {
+      "old_path": "src/previous.rs",
+      "new_path": "src/renamed.rs",
+      "a_mode": "100644",
+      "b_mode": "100644",
+      "new_file": false,
+      "deleted_file": false,
+      "renamed_file": true,
+      "binary": false,
+      "too_large": false,
+      "diff": "@@ -1,2 +1,3 @@\n-// old title\n+// new title\n+// another title\n fn renamed() {}\n"
+    }
+  }
+]

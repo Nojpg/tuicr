@@ -44,6 +44,8 @@ pub enum TuicrError {
 
     #[error("{0}")]
     Forge(String),
+    #[error("GitCode PR changed during fetch. Reload the review.")]
+    GitCodeSnapshotChanged,
 
     /// A submit that failed after some comments were already posted. The
     /// message is what the user sees; the receipts let the app lock the posted

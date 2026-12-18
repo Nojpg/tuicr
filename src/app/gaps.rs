@@ -360,16 +360,30 @@ impl App {
         }
     }
 
+    pub(super) fn pr_context<'a>(
+        &self,
+        backend: &'a dyn crate::forge::traits::ForgeBackend,
+        pr: &PullRequestDiffSource,
+    ) -> ForgeContextProvider<'a> {
+        let mut provider = ForgeContextProvider::for_pr(backend, &pr.key, pr.base_sha.clone());
+        provider.source_repository = self.pr_source_repository.clone();
+        if let Some((base, head)) = &self.displayed_gitcode_range {
+            provider.base_sha = base.clone();
+            provider.head_sha = head.clone();
+            if base != &pr.base_sha
+                && let Some(source) = &provider.source_repository
+            {
+                provider.repository = source.clone();
+            }
+        }
+        provider
+    }
+
     pub(in crate::app) fn context_provider(&self) -> Box<dyn ContextProvider + '_> {
         if let (DiffSource::PullRequest(pr), Some(backend)) =
             (&self.diff_source, self.forge_backend.as_ref())
         {
-            Box::new(ForgeContextProvider {
-                forge: backend.as_ref(),
-                repository: pr.key.repository.clone(),
-                base_sha: pr.base_sha.clone(),
-                head_sha: pr.key.head_sha.clone(),
-            })
+            Box::new(self.pr_context(backend.as_ref(), pr))
         } else {
             Box::new(VcsContextProvider {
                 vcs: self.vcs.as_ref(),
@@ -389,6 +403,7 @@ impl App {
     pub fn clear_expanded_gaps(&mut self) {
         self.expanded_top.clear();
         self.expanded_bottom.clear();
+        self.gitcode_counts = None;
         self.file_line_count_cache.clear();
     }
 

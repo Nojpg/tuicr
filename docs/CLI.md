@@ -114,7 +114,7 @@ local-review flags `-r`, `-w`, `-p`, `--file` and `-A`.
 | `--version` | `-V` | | Print the version and exit |
 | `--help` | `-h` | | Print help and exit |
 
-`--repo-url` accepts GitHub, GitLab, Gitea/Forgejo, Bitbucket, Azure DevOps, and Gerrit repos in HTTPS,
+`--repo-url` accepts GitHub, GitLab, Gitea/Forgejo, GitCode, Bitbucket, Azure DevOps, and Gerrit repos in HTTPS,
 SCP-style SSH, or `ssh://` form — for example
 `https://github.com/owner/repo`, `git@gitlab.com:owner/repo`, or
 `https://dev.azure.com/org/project/_git/repo`. It is what to reach for when the

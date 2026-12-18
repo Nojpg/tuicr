@@ -1,5 +1,6 @@
 use super::*;
-use crate::forge::traits::SubmitReceipts;
+use crate::forge::traits::{ForgeKind, SubmitReceipts};
+use crate::model::review::GitCodeRevision;
 
 impl App {
     /// Drive `:submit*` preflight: walk every local-draft comment in the
@@ -24,24 +25,71 @@ impl App {
         skip_confirm: bool,
     ) {
         use crate::forge::submit::{
-            CommentAnchor, InlineComment, ResolverAction, SubmitContext, SubmitEvent,
-            UnmappableItem, UnmappableReason, map_comment,
+            InlineComment, ResolverAction, SubmitContext, SubmitEvent, UnmappableItem,
+            UnmappableReason, map_comment, map_gitcode_comment,
         };
 
+        if self.gitcode_thread_write.is_some() {
+            self.set_warning("Wait for the GitCode thread update to finish");
+            return;
+        }
         let DiffSource::PullRequest(pr) = &self.diff_source else {
             self.set_warning(":submit only applies in PR mode");
             return;
         };
-        // A merged or closed PR takes only a Comment review; votes and drafts stay blocked.
+        let kind = pr.key.repository.kind;
+        let gitcode = kind.requires_guarded_submission();
+        let approval = gitcode && event == crate::forge::submit::SubmitEvent::Approve;
+        if !event.supported_by(kind) {
+            self.set_warning("GitCode does not support this review event");
+            return;
+        }
+        // Even the picker must show the exact revision and proposed vote.
+        let skip_confirm = skip_confirm && !approval;
+        if gitcode && self.maybe_recover_gitcode_submit() {
+            return;
+        }
+        let DiffSource::PullRequest(pr) = &self.diff_source else {
+            return;
+        };
         if let Some(reason) = pr.read_only_reason()
-            && event != SubmitEvent::Comment
+            && (event != SubmitEvent::Comment || !kind.allows_closed_pr_comments())
         {
+            let alternative = if kind.allows_closed_pr_comments() {
+                ". Use :submit comment"
+            } else {
+                ""
+            };
             self.set_warning(format!(
-                "Cannot submit {}: PR is {reason}. Use :submit comment",
+                "Cannot submit {}: PR is {reason}{alternative}",
                 event.human_label()
             ));
             return;
         }
+        let gitcode_snapshot = if gitcode {
+            match self.gitcode_reviewed_details() {
+                Ok(reviewed) => Some(GitCodeSubmitSnapshot {
+                    reviewed,
+                    comments: Self::collect_stored_comments(&self.session),
+                    review_ids: self
+                        .session
+                        .review_comments
+                        .iter()
+                        .filter(|comment| !comment.is_locked())
+                        .map(|comment| comment.id.clone())
+                        .collect(),
+                }),
+                Err(error) => {
+                    self.set_warning(error.to_string());
+                    return;
+                }
+            }
+        } else {
+            None
+        };
+        let gitcode_revision = gitcode_snapshot
+            .as_ref()
+            .and_then(|snapshot| GitCodeRevision::from_details(&snapshot.reviewed));
         // When the inline commit selector shows a strict subset, comments
         // anchor to the displayed (subset) diff, so `commit_id` must be the
         // SHA the diff was computed against — otherwise GitHub rejects with
@@ -80,6 +128,7 @@ impl App {
         let mut mappable: Vec<InlineComment> = Vec::new();
         let mut unmappable: Vec<UnmappableItem> = Vec::new();
         let mut total_local_drafts = 0_usize;
+        let mut mapped_files = std::collections::HashSet::new();
 
         // Walk file-level and line comments in display order. Review-level
         // comments (session.review_comments) are NOT inline-mapped; they
@@ -91,39 +140,26 @@ impl App {
             let Some(review) = self.session.files.get(file.display_path()) else {
                 continue;
             };
-            for comment in &review.file_comments {
+            if gitcode {
+                mapped_files.insert(file.display_path().clone());
+            }
+            for (comment, anchor) in stored_file_comments(review) {
                 if comment.is_locked() || !self.comment_visible(comment) {
                     continue;
                 }
                 total_local_drafts += 1;
+                let mapped = match &gitcode_revision {
+                    Some(revision) => {
+                        map_gitcode_comment(comment, anchor, file, revision, submit_ctx)
+                    }
+                    None => map_comment(comment, anchor, file, submit_ctx),
+                };
                 bucket_mapping(
-                    map_comment(comment, CommentAnchor::FileLevel, file, submit_ctx),
+                    mapped,
+                    gitcode.then_some(anchor),
                     &mut mappable,
                     &mut unmappable,
                 );
-            }
-            let mut keys: Vec<&u32> = review.line_comments.keys().collect();
-            keys.sort();
-            for key in keys {
-                for comment in &review.line_comments[key] {
-                    if comment.is_locked() || !self.comment_visible(comment) {
-                        continue;
-                    }
-                    total_local_drafts += 1;
-                    let anchor = if comment.line_range.is_some() {
-                        CommentAnchor::Range
-                    } else {
-                        CommentAnchor::Line {
-                            line: *key,
-                            side: comment.side.unwrap_or_default(),
-                        }
-                    };
-                    bucket_mapping(
-                        map_comment(comment, anchor, file, submit_ctx),
-                        &mut mappable,
-                        &mut unmappable,
-                    );
-                }
             }
         }
 
@@ -135,13 +171,10 @@ impl App {
             let Some(review) = self.session.files.get(&path) else {
                 continue;
             };
-            let mut keys: Vec<&u32> = review.line_comments.keys().collect();
-            keys.sort();
-            for comment in review
-                .file_comments
-                .iter()
-                .chain(keys.into_iter().flat_map(|key| &review.line_comments[key]))
-            {
+            if gitcode {
+                mapped_files.insert(path.clone());
+            }
+            for (comment, anchor) in stored_file_comments(review) {
                 if comment.is_locked() || !self.comment_visible(comment) {
                     continue;
                 }
@@ -150,7 +183,32 @@ impl App {
                     comment: comment.clone(),
                     file: path.clone(),
                     reason: UnmappableReason::CommitMessage,
+                    original_anchor: gitcode.then_some(anchor),
                 });
+            }
+        }
+
+        if gitcode {
+            let mut absent_paths: Vec<_> = self
+                .session
+                .files
+                .keys()
+                .filter(|path| !mapped_files.contains(*path))
+                .collect();
+            absent_paths.sort();
+            for path in absent_paths {
+                for (comment, anchor) in stored_file_comments(&self.session.files[path]) {
+                    if comment.is_locked() || !self.comment_visible(comment) {
+                        continue;
+                    }
+                    total_local_drafts += 1;
+                    unmappable.push(UnmappableItem {
+                        comment: comment.clone(),
+                        file: path.clone(),
+                        reason: UnmappableReason::LineNotInDiff,
+                        original_anchor: Some(anchor),
+                    });
+                }
             }
         }
 
@@ -187,6 +245,7 @@ impl App {
             commit_id,
             base_commit_id,
             skip_confirm,
+            gitcode: gitcode_snapshot,
         });
 
         if has_unmappable {
@@ -201,11 +260,14 @@ impl App {
 
     /// Open the bare-`:submit` action picker. The user picks
     /// Comment/Approve/Request changes/Draft (or cancels); the picked event
-    /// then runs through preflight with `skip_confirm = true` so no extra
+    /// then runs through preflight. Except for GitCode approval, no extra
     /// confirmation modal follows.
     pub fn start_submit_action_picker(&mut self) {
         if !matches!(self.diff_source, DiffSource::PullRequest(_)) {
             self.set_warning(":submit only applies in PR mode");
+            return;
+        }
+        if self.maybe_recover_gitcode_submit() {
             return;
         }
         self.submit_picker_cursor = 0;
@@ -214,7 +276,7 @@ impl App {
 
     /// Move the action-picker cursor down by one row, wrapping at the end.
     pub fn submit_picker_cursor_down(&mut self) {
-        let total = SUBMIT_PICKER_EVENTS.len();
+        let total = self.submit_picker_events().len();
         if total > 0 {
             self.submit_picker_cursor = (self.submit_picker_cursor + 1) % total;
         }
@@ -222,7 +284,7 @@ impl App {
 
     /// Move the action-picker cursor up by one row, wrapping at the start.
     pub fn submit_picker_cursor_up(&mut self) {
-        let total = SUBMIT_PICKER_EVENTS.len();
+        let total = self.submit_picker_events().len();
         if total > 0 {
             self.submit_picker_cursor = (self.submit_picker_cursor + total - 1) % total;
         }
@@ -231,7 +293,8 @@ impl App {
     /// Confirm the action picker selection: dispatch into preflight with the
     /// chosen event and `skip_confirm = true`.
     pub fn submit_picker_confirm(&mut self) {
-        let Some(event) = SUBMIT_PICKER_EVENTS
+        let Some(event) = self
+            .submit_picker_events()
             .get(self.submit_picker_cursor)
             .map(|(_, ev)| *ev)
         else {
@@ -240,6 +303,20 @@ impl App {
         };
         self.input_mode = InputMode::Normal;
         self.start_submit_with(event, true);
+    }
+
+    pub fn submit_picker_events(
+        &self,
+    ) -> &'static [(&'static str, crate::forge::submit::SubmitEvent)] {
+        let count = self
+            .forge_kind()
+            .map_or(SUBMIT_PICKER_EVENTS.len(), |kind| {
+                SUBMIT_PICKER_EVENTS
+                    .iter()
+                    .take_while(|(_, event)| event.supported_by(kind))
+                    .count()
+            });
+        &SUBMIT_PICKER_EVENTS[..count]
     }
 
     /// Cancel the action picker without entering preflight.
@@ -353,9 +430,27 @@ impl App {
             .zip(state.resolver_choices.iter())
             .filter_map(|(item, action)| {
                 if *action == ResolverAction::MoveToSummary {
+                    let mut comment = item.comment.clone();
+                    if let Some(snapshot) = &state.gitcode
+                        && let Some(file) = self
+                            .diff_files
+                            .iter()
+                            .find(|f| f.display_path() == &item.file)
+                        && let Some(url) = crate::forge::submit::gitcode_deleted_line_url(
+                            &comment,
+                            item.original_anchor,
+                            file,
+                            &snapshot.reviewed,
+                        )
+                    {
+                        comment
+                            .content
+                            .push_str(&format!(" ([original line]({url}))"));
+                    }
                     Some(MovedToSummaryItem {
-                        comment: item.comment.clone(),
+                        comment,
                         file: item.file.clone(),
+                        original_anchor: item.original_anchor,
                     })
                 } else {
                     None
@@ -365,10 +460,6 @@ impl App {
         let summary_comment_ids: Vec<String> =
             summary_items.iter().map(|i| i.comment.id.clone()).collect();
         let (body, review_comment_ids) = self.build_submit_body(&summary_items);
-
-        // Save the session BEFORE the network call — keeps the user's
-        // local-draft work durable if anything goes sideways below.
-        let _ = self.save_current_session_merging_external();
 
         let in_flight = SubmitInFlightState {
             event: state.event,
@@ -382,6 +473,12 @@ impl App {
             pr_number: pr.key.number,
             started_at: Instant::now(),
         };
+        if let Some(snapshot) = state.gitcode {
+            return self.spawn_gitcode_submit(snapshot, in_flight, body);
+        }
+
+        // Save local work before dispatching to the legacy forge workflow.
+        let _ = self.save_current_session_merging_external();
         self.pr_submit_state = Some(in_flight.clone());
         self.input_mode = InputMode::Normal;
 
@@ -473,13 +570,44 @@ impl App {
         };
         let event = match rx.try_recv() {
             Ok(e) => e,
+            Err(std::sync::mpsc::TryRecvError::Disconnected)
+                if self
+                    .pr_submit_state
+                    .as_ref()
+                    .is_some_and(|state| state.repository.kind.requires_guarded_submission()) =>
+            {
+                self.pr_submit_rx = None;
+                self.pr_submit_state = None;
+                self.set_error("Submit worker disconnected");
+                return;
+            }
             Err(_) => return,
+        };
+        let (result, partial) = match event {
+            PrSubmitEvent::GitCodeProgress {
+                origin,
+                progress,
+                ack,
+            } => {
+                let result = self.persist_gitcode_submit_progress(&origin, progress);
+                let _ = ack.send(result);
+                return;
+            }
+            PrSubmitEvent::GitCodeDone {
+                result,
+                recovery,
+                pr_url,
+            } => {
+                self.pr_submit_rx = None;
+                self.finish_gitcode_submit(result, recovery, &pr_url);
+                return;
+            }
+            PrSubmitEvent::Done {
+                result, partial, ..
+            } => (result, partial),
         };
         self.pr_submit_rx = None;
         let in_flight = self.pr_submit_state.take();
-        let PrSubmitEvent::Done {
-            result, partial, ..
-        } = event;
 
         // The review is already posted, so a result for a PR that is no
         // longer open must still reach its own session: otherwise those
@@ -728,16 +856,60 @@ impl App {
         }
     }
 
-    /// Drop locked (`Submitted`/`PushedDraft`) comments from the session.
-    /// Called after a successful `forge_review_threads` fetch: anything that
-    /// was published to the forge is now represented by the fresh remote
-    /// threads, so keeping the locals would double-render every line.
+    /// Drop locked comments after a successful fetch.
     pub fn prune_locked_comments(&mut self) {
-        self.session.review_comments.retain(|c| !c.is_locked());
-        for review in self.session.files.values_mut() {
-            review.file_comments.retain(|c| !c.is_locked());
+        let loaded = (self
+            .forge_kind()
+            .is_some_and(ForgeKind::requires_guarded_submission))
+        .then(|| self.loaded_remote_note_ids().map(str::to_owned).collect());
+        Self::prune_locked_comments_from(&mut self.session, loaded.as_ref());
+    }
+
+    pub(super) fn save_gitcode_thread_refresh(
+        &mut self,
+        mut confirmed_gitcode_ids: HashSet<String>,
+    ) -> Result<PathBuf> {
+        // A complete refresh replaces GitCode copies that were already
+        // confirmed before it started. They can be absent after deletion.
+        // A receipt confirmed during the fetch still needs to appear in the
+        // result before this refresh can retire its local copy.
+        confirmed_gitcode_ids.extend(self.loaded_remote_note_ids().map(str::to_owned));
+        // The merge protects confirmed notes from unsaved changes in other
+        // sessions. Retire only the known copies after that merge, while
+        // still holding the session write lock.
+        self.save_current_session_with(|session| {
+            Self::prune_locked_comments_from(session, Some(&confirmed_gitcode_ids));
+        })
+    }
+
+    fn loaded_remote_note_ids(&self) -> impl Iterator<Item = &str> {
+        self.forge_review_threads
+            .iter()
+            .filter_map(|thread| thread.root().map(|root| root.id.as_str()))
+            .chain(
+                self.forge_review_summaries
+                    .iter()
+                    .map(|summary| summary.id.as_str()),
+            )
+    }
+
+    fn prune_locked_comments_from(
+        session: &mut ReviewSession,
+        retired_gitcode_ids: Option<&HashSet<String>>,
+    ) {
+        let keep = |c: &Comment| {
+            !c.is_locked()
+                || retired_gitcode_ids.is_some_and(|ids| {
+                    !c.remote_comment_id
+                        .as_deref()
+                        .is_some_and(|id| ids.contains(id))
+                })
+        };
+        session.review_comments.retain(keep);
+        for review in session.files.values_mut() {
+            review.file_comments.retain(keep);
             for comments in review.line_comments.values_mut() {
-                comments.retain(|c| !c.is_locked());
+                comments.retain(keep);
             }
             review.line_comments.retain(|_, v| !v.is_empty());
         }
@@ -751,4 +923,33 @@ pub(super) fn split_partial_submit(err: TuicrError) -> (String, SubmitReceipts) 
         TuicrError::PartialSubmit { message, receipts } => (message, receipts),
         e => (e.to_string(), SubmitReceipts::default()),
     }
+}
+
+fn stored_line_anchor(comment: &Comment, line: u32) -> crate::forge::submit::CommentAnchor {
+    use crate::forge::submit::CommentAnchor;
+    if comment.line_range.is_some() {
+        CommentAnchor::Range
+    } else {
+        CommentAnchor::Line {
+            line,
+            side: comment.side.unwrap_or_default(),
+        }
+    }
+}
+
+fn stored_file_comments(
+    review: &FileReview,
+) -> impl Iterator<Item = (&Comment, crate::forge::submit::CommentAnchor)> {
+    use crate::forge::submit::CommentAnchor;
+    let mut keys: Vec<_> = review.line_comments.keys().copied().collect();
+    keys.sort_unstable();
+    review
+        .file_comments
+        .iter()
+        .map(|comment| (comment, CommentAnchor::FileLevel))
+        .chain(keys.into_iter().flat_map(|key| {
+            review.line_comments[&key]
+                .iter()
+                .map(move |comment| (comment, stored_line_anchor(comment, key)))
+        }))
 }

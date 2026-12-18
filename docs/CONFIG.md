@@ -389,6 +389,8 @@ such as `toggle-select` in lists and `comment-range` in visual selection.
 | `toggle-review-requested` | Cycle the PR scope: all, review requested, requested by name       |                                 |
 | `toggle-empty-sessions`   | Show or hide empty sessions                                        |                                 |
 | `delete-session`          | Delete the session under the cursor                                |                                 |
+| `reply-thread`            | Reply to the GitCode discussion under the cursor                    | `:reply`                        |
+| `resolve-thread`          | Resolve the GitCode discussion under the cursor                     | `:resolve`                      |
 | `submit`                  | Pick a review event to submit (PR mode)                            | `:submit`                       |
 | `submit-comment`          | Submit a COMMENT review                                            | `:submit comment`               |
 | `submit-approve`          | Submit an APPROVE review                                           | `:submit approve`               |
@@ -585,7 +587,7 @@ comment_types = [
 ## Forge
 
 Settings under the `[forge]` section control how tuicr submits reviews to GitHub, GitLab, Gitea/Forgejo,
-Bitbucket, Azure DevOps, and Gerrit.
+GitCode, Bitbucket, Azure DevOps, and Gerrit.
 
 ```toml
 [forge]
@@ -634,7 +636,7 @@ comment_type_format = "**{label}:** "
 ```
 
 This applies to inline line comments, file-level comments, and review-level comments pushed via
-`:submit`. The prefix works the same way on GitLab, Gitea/Forgejo, Bitbucket, Azure DevOps, and Gerrit
+`:submit`. The prefix works the same way on GitLab, GitCode, Gitea/Forgejo, Bitbucket, Azure DevOps, and Gerrit
 submissions.
 
 ## Export

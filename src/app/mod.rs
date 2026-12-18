@@ -43,6 +43,14 @@ pub const STAGED_SELECTION_ID: &str = "__tuicr_staged__";
 pub const UNSTAGED_SELECTION_ID: &str = "__tuicr_unstaged__";
 pub const GAP_EXPAND_BATCH: usize = 20;
 
+fn pr_read_only_message(reason: &str, kind: crate::forge::traits::ForgeKind) -> String {
+    if kind.allows_closed_pr_comments() {
+        format!("This PR is {reason} — only :submit comment is allowed")
+    } else {
+        format!("This PR is {reason} — review submission is unavailable")
+    }
+}
+
 fn char_slice(s: &str, lo_char: usize, hi_char: Option<usize>) -> &str {
     let mut indices = s.char_indices();
     let lo_byte = indices
@@ -266,8 +274,7 @@ pub enum GapCursorHit {
 }
 
 /// Describes what a rendered line represents - built once and used for O(1) cursor queries
-#[derive(Debug, Clone)]
-#[cfg_attr(test, derive(PartialEq))]
+#[derive(Debug, Clone, PartialEq)]
 pub enum AnnotatedLine {
     /// A rendered line of [`App::pr_info`] content
     PrInfoLine { line_idx: usize },
@@ -325,9 +332,8 @@ pub enum AnnotatedLine {
         side: LineSide,
         comment_idx: usize,
     },
-    /// A read-only line of a rendered remote review thread. Cursor cannot
-    /// edit or reply to these in v1; the annotation is informational so
-    /// hit-testing and scroll math stay correct.
+    /// A rendered discussion row. GitCode thread actions use the root of
+    /// this discussion even when the cursor is on a nested reply.
     RemoteThreadLine {
         thread_idx: usize,
         /// The root comment or reply whose rendered box row this is.
@@ -733,6 +739,7 @@ impl CopyOnQuit {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ConfirmAction {
+    GitCodeThread,
     CopyAndQuit,
     /// Delete the session under the cursor on the Sessions tab. Unlike
     /// `CopyAndQuit` this returns to the selector instead of quitting.
@@ -752,6 +759,7 @@ impl ConfirmAction {
             ConfirmAction::CopyAndQuit
             | ConfirmAction::DeleteRemoteDraft
             | ConfirmAction::MarkReady
+            | ConfirmAction::GitCodeThread
             | ConfirmAction::MarkDraft => InputMode::Normal,
             ConfirmAction::DeleteSession => InputMode::CommitSelect,
         }
@@ -764,6 +772,7 @@ impl ConfirmAction {
             ConfirmAction::DeleteSession => "Delete this saved review?",
             ConfirmAction::DeleteRemoteDraft => "Delete this draft comment?",
             ConfirmAction::MarkReady => "Mark PR ready for review?",
+            ConfirmAction::GitCodeThread => "Update GitCode thread?",
             ConfirmAction::MarkDraft => "Convert PR back to draft?",
         }
     }
@@ -773,6 +782,7 @@ impl ConfirmAction {
 /// preflight walk doesn't need to keep `self` borrowed mutably.
 fn bucket_mapping(
     mapped: crate::forge::submit::MappedComment,
+    original_anchor: Option<crate::forge::submit::CommentAnchor>,
     mappable: &mut Vec<crate::forge::submit::InlineComment>,
     unmappable: &mut Vec<crate::forge::submit::UnmappableItem>,
 ) {
@@ -787,6 +797,7 @@ fn bucket_mapping(
             comment,
             file,
             reason,
+            original_anchor,
         }),
     }
 }
@@ -813,6 +824,21 @@ pub struct SubmitState {
     /// instead of routing through `SubmitConfirm`. Set by the action-picker
     /// path; left `false` for explicit `:submit <event>` invocations.
     pub skip_confirm: bool,
+    pub(crate) gitcode: Option<GitCodeSubmitSnapshot>,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct GitCodeSubmitSnapshot {
+    reviewed: crate::forge::traits::PullRequestDetails,
+    comments: HashMap<String, StoredComment>,
+    review_ids: Vec<String>,
+}
+
+#[derive(Debug)]
+pub struct GitCodeSubmitOrigin {
+    session: ReviewSession,
+    path: PathBuf,
+    expected: HashMap<String, StoredComment>,
 }
 
 /// Event options shown in the bare-`:submit` action picker, in display
@@ -888,7 +914,7 @@ pub enum PrOpenEvent {
         /// Network-only outcome. Parsing + session build runs on the main
         /// thread after this lands so `SyntaxHighlighter` does not need to
         /// cross thread boundaries.
-        result: std::result::Result<crate::forge::pr_open::PrFetchData, String>,
+        result: std::result::Result<crate::forge::pr_open::PrFetchSnapshot, String>,
     },
 }
 
@@ -921,7 +947,7 @@ pub struct PrReloadRequest {
 pub enum PrReloadEvent {
     Done {
         request: PrReloadRequest,
-        result: std::result::Result<crate::forge::pr_open::PrFetchData, String>,
+        result: std::result::Result<crate::forge::pr_open::PrFetchSnapshot, String>,
     },
 }
 
@@ -1043,6 +1069,16 @@ pub enum PrSubmitEvent {
         /// What a failed submit had already posted (empty on success).
         partial: crate::forge::traits::SubmitReceipts,
     },
+    GitCodeProgress {
+        origin: std::sync::Arc<GitCodeSubmitOrigin>,
+        progress: crate::forge::GitCodeSubmitProgress,
+        ack: std::sync::mpsc::SyncSender<Result<()>>,
+    },
+    GitCodeDone {
+        result: std::result::Result<(), String>,
+        recovery: bool,
+        pr_url: String,
+    },
 }
 
 /// Result delivered from the remote-thread fetch background thread. The PR
@@ -1056,6 +1092,8 @@ pub enum PrThreadsEvent {
         repository: crate::forge::traits::ForgeRepository,
         pr_number: u64,
         head_sha: String,
+        /// GitCode notes confirmed locally before this refresh started.
+        confirmed_gitcode_ids: HashSet<String>,
         threads:
             std::result::Result<Vec<crate::forge::remote_comments::RemoteReviewThread>, String>,
         summaries:
@@ -1442,6 +1480,8 @@ pub struct App {
     /// Background-thread channel that delivers the result of a remote draft
     /// deletion. `Receiver` is only present while one is in flight.
     pub pr_draft_delete_rx: Option<std::sync::mpsc::Receiver<PrDraftDeleteEvent>>,
+    pub(crate) gitcode_thread: Option<gitcode_thread::ThreadAction>,
+    gitcode_thread_write: Option<gitcode_thread::ThreadWrite>,
     /// Draft state `:ready` (`false`) or `:draft` (`true`) asked for, while
     /// the confirmation prompt is open.
     pub pending_draft_state: Option<bool>,
@@ -1477,6 +1517,8 @@ pub struct App {
     pub current_pr_head: Option<String>,
     /// Extended PR metadata rendered at the top of the diff view. Populated in PR mode.
     pub pr_info: Option<crate::forge::traits::PullRequestInfo>,
+    /// Source repository pinned to the current PR diff.
+    pr_source_repository: Option<ForgeRepository>,
     /// Built PR-info panel rows, reused until the width, PR metadata or theme
     /// changes (see `ui::pr_info_panel::pr_info_display_lines`).
     pub(crate) pr_info_rows_cache:
@@ -1582,6 +1624,8 @@ pub struct App {
     pub expanded_top: HashMap<GapId, Vec<DiffLine>>,
     /// Stores lines expanded upward from the lower boundary of each gap (in ascending line order)
     pub expanded_bottom: HashMap<GapId, Vec<DiffLine>>,
+    // A replacement diff drops this receiver, invalidating all older batches.
+    gitcode_counts: Option<std::sync::mpsc::Receiver<Vec<(usize, u32)>>>,
     /// Cached file line counts (keyed by file_idx) to avoid repeated disk reads
     pub file_line_count_cache: HashMap<usize, u32>,
     /// Cached annotations describing what each rendered line represents
@@ -1636,6 +1680,8 @@ pub struct App {
     /// by the viewer's latest submitted review. Commits at this index and
     /// older get a reviewed marker in the inline selector.
     pub pr_last_reviewed_commit_index: Option<usize>,
+    /// Only changes after a range response has been accepted.
+    pub(crate) displayed_gitcode_range: Option<(String, String)>,
     /// In-flight range re-fetch driven by toggling commits in the inline
     /// selector while in PR mode. Drives a spinner in the status bar.
     pub pr_range_reload_state: Option<PrRangeReloadRequest>,
@@ -2334,6 +2380,8 @@ mod file_filter;
 mod file_picker;
 mod gaps;
 mod generated;
+mod gitcode_submit;
+mod gitcode_thread;
 mod init;
 mod modes;
 mod navigation;
